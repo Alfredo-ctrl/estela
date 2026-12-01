@@ -1,0 +1,25 @@
+# Estela — Roadmap
+
+A browser from scratch in Rust, one piece at a time. Each stage lands with tests.
+
+## Stages
+
+0. **Foundation** — workspace, `estela-html` crate: tokenizer + parser that builds a DOM, with tests. (today)
+1. **HTML, complete** — parser with basic error recovery, usable DOM, more tests.
+2. **CSS** — parser + cascade + simple selectors.
+3. **Layout** — block, inline, boxes.
+4. **Painting** — a window showing a rendered page (software renderer + winit).
+5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation.
+6. **JavaScript** — our own minimal interpreter, in stages.
+7. **After that** — flexbox, images, forms, and whatever the roadmap needs next.
+
+## Design
+
+- **Pretty and customizable**: themes, colors, start page, shortcuts. The UI is designed to be customized from the start.
+- **Android later**: same core, separate shell (JNI/NDK) once the engine renders.
+- **Safe Rust** throughout; `unsafe` only where there's no other way, kept small and justified.
+
+## Rules
+
+- Every piece ships with tests; `cargo test` green before anything lands.
+- No existing engine, ever. If a layer exists somewhere else, we still write our own.
