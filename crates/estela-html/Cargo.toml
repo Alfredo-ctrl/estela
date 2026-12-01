@@ -1,0 +1,7 @@
+[package]
+name = "estela-html"
+version = "0.1.0"
+edition = "2021"
+description = "HTML tokenizer, parser and DOM for the Estela browser"
+
+[dependencies]
