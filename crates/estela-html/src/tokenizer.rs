@@ -51,6 +51,34 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
+    /// Read everything up to (but not including) the matching end tag
+    /// `</tag`, case-insensitive. Used for raw text elements like
+    /// `<script>` and `<style>`, where markup inside is just text.
+    /// Stops at end of input if there is no closing tag.
+    pub fn read_raw_text_until(&mut self, tag: &str) -> String {
+        let mut text = String::new();
+        loop {
+            if self.peek_is_end_tag(tag) {
+                break;
+            }
+            match self.chars.next() {
+                Some(c) => text.push(c),
+                None => break,
+            }
+        }
+        text
+    }
+
+    /// peek at the stream: is it `</tag` (case-insensitive) right now?
+    fn peek_is_end_tag(&self, tag: &str) -> bool {
+        let mut it = self.chars.clone();
+        if it.next() != Some('<') || it.next() != Some('/') {
+            return false;
+        }
+        tag.chars()
+            .all(|t| it.next().map_or(false, |c| c.eq_ignore_ascii_case(&t)))
+    }
+
     /// peek is '<': is the char after it the start of real markup?
     fn next_is_markup(&self) -> bool {
         let mut it = self.chars.clone();
@@ -383,5 +411,20 @@ mod tests {
     fn stray_lt_is_text() {
         let toks = tokens("1 < 2");
         assert_eq!(toks, vec![Token::Text("1 < 2".into())]);
+    }
+
+    #[test]
+    fn raw_text_stops_at_matching_end_tag() {
+        let mut t = Tokenizer::new("if (a < b) { x = '</div>'; }</script>rest");
+        let raw = t.read_raw_text_until("script");
+        assert_eq!(raw, "if (a < b) { x = '</div>'; }");
+        assert_eq!(t.next_token(), Token::EndTag { name: "script".into() });
+    }
+
+    #[test]
+    fn raw_text_without_closing_tag_runs_to_eof() {
+        let mut t = Tokenizer::new("never closed");
+        assert_eq!(t.read_raw_text_until("script"), "never closed");
+        assert_eq!(t.next_token(), Token::Eof);
     }
 }
