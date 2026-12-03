@@ -273,4 +273,14 @@ mod tests {
         let dom = Node::Document(vec![Node::Comment(" hi ".into()), el("p")]);
         assert_eq!(dom.to_html(), "<!-- hi --><p></p>");
     }
+
+    #[test]
+    fn to_html_escapes_quotes_in_attributes() {
+        let dom = Node::Element(Element {
+            tag: "a".into(),
+            attributes: vec![("title".into(), "say \"hi\"".into())],
+            children: vec![],
+        });
+        assert_eq!(dom.to_html(), "<a title=\"say &quot;hi&quot;\"></a>");
+    }
 }

@@ -421,4 +421,32 @@ mod tests {
             "<html><head></head><body><p class=\"note\">hi</p></body></html>"
         );
     }
+
+    #[test]
+    fn empty_input_gives_empty_document() {
+        let dom = parse("");
+        assert!(dom.document_element().is_some());
+        assert_eq!(dom.head().unwrap().children().len(), 0);
+        assert_eq!(dom.body().unwrap().children().len(), 0);
+        assert_eq!(dom.text_content(), "");
+    }
+
+    #[test]
+    fn bare_text_lands_in_body() {
+        let dom = parse("hello");
+        assert_eq!(dom.head().unwrap().children().len(), 0);
+        assert_eq!(dom.body().unwrap().text_content(), "hello");
+    }
+
+    #[test]
+    fn text_content_skips_comments() {
+        let dom = parse("<p>one<!-- hidden -->two</p>");
+        assert_eq!(dom.find_all("p")[0].text_content(), "onetwo");
+    }
+
+    #[test]
+    fn get_element_by_id_returns_first() {
+        let dom = parse("<div id=\"x\">first</div><div id=\"x\">second</div>");
+        assert_eq!(dom.get_element_by_id("x").unwrap().text_content(), "first");
+    }
 }
