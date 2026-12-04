@@ -2,13 +2,13 @@
 
 A browser from scratch in Rust, one piece at a time. Each stage lands with tests.
 
-Next up: stage 2, CSS.
+Next up: stage 3, layout.
 
 ## Stages
 
 0. **Foundation** — workspace, `estela-html` crate: tokenizer + parser that builds a DOM, with tests. ✅ Done 1 Dec 2026.
 1. **HTML, complete** — parser with basic error recovery, usable DOM, more tests. ✅ Done 2 Dec 2026.
-2. **CSS** — parser + cascade + simple selectors.
+2. **CSS** — parser + cascade + simple selectors. ✅ Done 4 Dec 2026.
 3. **Layout** — block, inline, boxes.
 4. **Painting** — a window showing a rendered page (software renderer + winit).
 5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation.
