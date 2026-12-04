@@ -1,0 +1,8 @@
+[package]
+name = "estela-css"
+version = "0.1.0"
+edition = "2021"
+description = "CSS parser, cascade and simple selectors for the Estela browser"
+
+[dependencies]
+estela-html = { path = "../estela-html" }
