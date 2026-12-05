@@ -12,3 +12,11 @@ dependencies = [
 [[package]]
 name = "estela-html"
 version = "0.1.0"
+
+[[package]]
+name = "estela-layout"
+version = "0.1.0"
+dependencies = [
+ "estela-css",
+ "estela-html",
+]
