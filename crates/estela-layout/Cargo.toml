@@ -1,0 +1,9 @@
+[package]
+name = "estela-layout"
+version = "0.1.0"
+edition = "2021"
+description = "Block and inline layout for the Estela browser"
+
+[dependencies]
+estela-html = { path = "../estela-html" }
+estela-css = { path = "../estela-css" }
