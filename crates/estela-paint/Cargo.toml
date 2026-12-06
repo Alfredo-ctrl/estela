@@ -1,0 +1,9 @@
+[package]
+name = "estela-paint"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+estela-css = { path = "../estela-css" }
+estela-html = { path = "../estela-html" }
+estela-layout = { path = "../estela-layout" }
