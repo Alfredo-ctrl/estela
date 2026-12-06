@@ -1,0 +1,13 @@
+[package]
+name = "estela-shell"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "estela"
+path = "src/main.rs"
+
+[dependencies]
+estela-paint = { path = "../estela-paint" }
+softbuffer = "0.4"
+winit = "0.30"
