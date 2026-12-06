@@ -2,7 +2,7 @@
 
 A browser from scratch in Rust, one piece at a time. Each stage lands with tests.
 
-Next up: stage 4, painting.
+Next up: stage 5, networking.
 
 ## Stages
 
@@ -10,7 +10,7 @@ Next up: stage 4, painting.
 1. **HTML, complete** — parser with basic error recovery, usable DOM, more tests. ✅ Done 2 Dec 2026.
 2. **CSS** — parser + cascade + simple selectors. ✅ Done 4 Dec 2026.
 3. **Layout** — block, inline, boxes. ✅ Done 5 Dec 2026.
-4. **Painting** — a window showing a rendered page (software renderer + winit).
+4. **Painting** — a window showing a rendered page (software renderer + winit). ✅ Done 6 Dec 2026. Text still paints as blocks until the font stage; `color` inherits at paint time for now.
 5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation.
 6. **JavaScript** — our own minimal interpreter, in stages.
 7. **After that** — flexbox, images, forms, and whatever the roadmap needs next.
