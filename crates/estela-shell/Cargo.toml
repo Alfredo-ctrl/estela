@@ -8,6 +8,7 @@ name = "estela"
 path = "src/main.rs"
 
 [dependencies]
+estela-net = { path = "../estela-net" }
 estela-paint = { path = "../estela-paint" }
 softbuffer = "0.4"
 winit = "0.30"
