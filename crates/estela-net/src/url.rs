@@ -85,24 +85,51 @@ impl Url {
         }
     }
 
-    /// Resolve a `Location` header: an absolute URL, or a path on this same site.
+    /// Resolve a `Location` header: an absolute URL, a path on this same
+    /// site, or a path relative to the page we are on (`next`, `../up`).
     pub fn resolve(&self, location: &str) -> Result<Url, Error> {
+        if location.is_empty() {
+            return Err(Error::InvalidUrl("empty redirect location".to_string()));
+        }
         if location.contains("://") {
             return Url::parse(location);
         }
-        if let Some(path) = location.strip_prefix('/') {
+        let (path, query) = match location.split_once('?') {
+            Some((path, query)) => (path, Some(query.to_string())),
+            None => (location, None),
+        };
+        // `?x=1` on its own keeps the page, only swaps the query.
+        if path.is_empty() {
             let mut url = self.clone();
-            let (path, query) = match path.split_once('?') {
-                Some((path, query)) => (path, Some(query.to_string())),
-                None => (path, None),
-            };
-            url.path = format!("/{path}");
             url.query = query;
             return Ok(url);
         }
-        Err(Error::InvalidUrl(format!(
-            "cannot resolve relative redirect: {location}"
-        )))
+        let mut url = self.clone();
+        url.query = query;
+        if let Some(path) = path.strip_prefix('/') {
+            url.path = format!("/{path}");
+            return Ok(url);
+        }
+        // Relative: walk the segments against the directory of this page.
+        let mut parts: Vec<&str> = self
+            .path
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .unwrap_or("")
+            .split('/')
+            .filter(|seg| !seg.is_empty())
+            .collect();
+        for seg in path.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                _ => parts.push(seg),
+            }
+        }
+        url.path = format!("/{}", parts.join("/"));
+        Ok(url)
     }
 }
 
@@ -246,5 +273,49 @@ mod tests {
     fn round_trips_through_display() {
         let raw = "https://example.com:8443/a/b?x=1";
         assert_eq!(url(raw).to_string(), raw);
+    }
+
+    #[test]
+    fn resolves_relative_redirect_in_the_same_dir() {
+        let base = url("http://example.com/a/b/page");
+        let next = base.resolve("next").unwrap();
+        assert_eq!(next.path, "/a/b/next");
+        assert_eq!(next.query, None);
+    }
+
+    #[test]
+    fn resolves_parent_and_dot_relative_redirects() {
+        let base = url("http://example.com/a/b/page");
+        assert_eq!(base.resolve("../up").unwrap().path, "/a/up");
+        assert_eq!(base.resolve("./same").unwrap().path, "/a/b/same");
+        assert_eq!(base.resolve("sub/deep").unwrap().path, "/a/b/sub/deep");
+    }
+
+    #[test]
+    fn too_many_dot_dots_clamp_at_the_root() {
+        let base = url("http://example.com/a/page");
+        assert_eq!(base.resolve("../../x").unwrap().path, "/x");
+    }
+
+    #[test]
+    fn resolves_query_only_redirect() {
+        let base = url("http://example.com/a/page?x=1");
+        let next = base.resolve("?x=2").unwrap();
+        assert_eq!(next.path, "/a/page");
+        assert_eq!(next.query, Some("x=2".to_string()));
+    }
+
+    #[test]
+    fn resolves_relative_redirect_with_query() {
+        let base = url("http://example.com/a/page");
+        let next = base.resolve("next?y=1").unwrap();
+        assert_eq!(next.path, "/a/next");
+        assert_eq!(next.query, Some("y=1".to_string()));
+    }
+
+    #[test]
+    fn rejects_empty_redirect_location() {
+        let base = url("http://example.com/a/page");
+        assert!(matches!(base.resolve(""), Err(Error::InvalidUrl(_))));
     }
 }
