@@ -2,7 +2,7 @@
 
 A browser from scratch in Rust, one piece at a time. Each stage lands with tests.
 
-Next up: stage 5, address bar and navigation.
+Next up: stage 5, finish: pull `<style>` out of fetched pages, on-screen address bar.
 
 ## Stages
 
@@ -11,7 +11,7 @@ Next up: stage 5, address bar and navigation.
 2. **CSS** — parser + cascade + simple selectors. ✅ Done 4 Dec 2026.
 3. **Layout** — block, inline, boxes. ✅ Done 5 Dec 2026.
 4. **Painting** — a window showing a rendered page (software renderer + winit). ✅ Done 6 Dec 2026. Text still paints as blocks until the font stage; `color` inherits at paint time for now.
-5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation. In progress — HTTP client done 7 Dec 2026 (`estela-net`: URL parsing, HTTP/1.1, TLS via rustls, redirects, 25 tests; TLS handshake verified against a local server, live https fetch not yet tried from this machine). Address bar + navigation next.
+5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation. In progress — HTTP client done 7 Dec 2026 (`estela-net`: URL parsing, HTTP/1.1, TLS via rustls, redirects, 25 tests; TLS handshake verified against a local server, live https fetch not yet tried from this machine). Address bar first cut done 8 Dec 2026 (`estela <url>` fetches and renders a page; `History` back/forward with Alt+Left/Right; relative `Location` redirects resolve; fetched pages render without their stylesheets for now).
 6. **JavaScript** — our own minimal interpreter, in stages.
 7. **After that** — flexbox, images, forms, and whatever the roadmap needs next.
 

@@ -403,6 +403,7 @@ dependencies = [
 name = "estela-shell"
 version = "0.1.0"
 dependencies = [
+ "estela-net",
  "estela-paint",
  "softbuffer",
  "winit",
