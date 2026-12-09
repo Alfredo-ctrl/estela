@@ -6,6 +6,7 @@
 //! where there is no display. Alt+Left goes back, Alt+Right goes forward.
 
 mod navigation;
+mod styles;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use estela_net::fetch;
 use estela_paint::{render, Canvas};
 use navigation::History;
 use softbuffer::{Context, Surface};
+use styles::extract_styles;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -34,8 +36,8 @@ h1 { color: #2563eb; }
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 
-// Fetch a page. Stylesheets inside the page are not picked up yet, so fetched
-// pages render with no CSS for now.
+// Fetch a page. Its `<style>` blocks come along as the page CSS;
+// external stylesheets (`<link>`) are not picked up yet.
 fn fetch_page(url: &str) -> Result<String, estela_net::Error> {
     Ok(fetch(url)?.text().to_string())
 }
@@ -134,8 +136,8 @@ impl App {
     fn load(&mut self, url: &str) -> bool {
         match fetch_page(url) {
             Ok(html) => {
+                self.css = extract_styles(&html);
                 self.html = html;
-                self.css = String::new();
                 self.render_current();
                 true
             }
