@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 8: `estela <url>` fetches a page and shows it — the first cut of the address bar, with history (Alt+Left / Alt+Right) and relative redirects. See `ROADMAP.md` for what's next.
+Day 9: fetched pages now render with their own `<style>` blocks — `estela <url>` pulls the inline CSS out of the page and paints with it. External stylesheets (`<link>`) still to come, then the on-screen address bar. See `ROADMAP.md` for what's next.
 
 ## Layout
 
