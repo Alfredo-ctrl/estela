@@ -1,19 +1,22 @@
 //! Estela's desktop shell: a window showing a rendered page.
 //!
 //! `estela` shows a sample page. `estela <url>` fetches the page and shows
-//! that instead — the first cut of the address bar. `estela --screenshot
-//! out.ppm [url]` renders to a file instead of opening a window — handy
-//! where there is no display. Alt+Left goes back, Alt+Right goes forward.
+//! that instead. The address bar sits at the top of the window: Ctrl+L
+//! focuses it, type a url, Enter loads it, Escape cancels. `estela
+//! --screenshot out.ppm [url]` renders to a file instead of opening a
+//! window — handy where there is no display. Alt+Left goes back, Alt+Right
+//! goes forward.
 
 mod address_bar;
 mod navigation;
 mod styles;
 
+use address_bar::AddressBar;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use estela_net::fetch;
-use estela_paint::{render, Canvas};
+use estela_paint::{render, Canvas, Color};
 use navigation::History;
 use softbuffer::{Context, Surface};
 use styles::extract_styles;
@@ -36,6 +39,41 @@ h1 { color: #2563eb; }
 
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
+const BAR_HEIGHT: u32 = 36;
+
+// The strip at the top of the window: background, a bottom border, the url
+// as word blocks (text is blocks until the font stage), and a cursor block
+// while the user is typing.
+fn paint_bar(canvas: &mut Canvas, bar: &AddressBar) {
+    let bg = if bar.is_editing() {
+        Color::WHITE
+    } else {
+        Color::rgb(238, 238, 238)
+    };
+    canvas.fill_xy(0.0, 0.0, canvas.width as f32, BAR_HEIGHT as f32, bg);
+    canvas.fill_xy(
+        0.0,
+        BAR_HEIGHT as f32 - 1.0,
+        canvas.width as f32,
+        1.0,
+        Color::rgb(204, 204, 204),
+    );
+    // Same block metrics as the painter: half a font size per character.
+    let font_size = 14.0;
+    let char_width = font_size * 0.5;
+    let block_height = font_size * 0.7;
+    let y = (BAR_HEIGHT as f32 - block_height) / 2.0;
+    let mut x = 8.0;
+    for word in bar.text().split_whitespace() {
+        let width = word.chars().count() as f32 * char_width;
+        canvas.fill_xy(x, y, width, block_height, Color::rgb(34, 34, 34));
+        x += width + char_width;
+    }
+    if bar.is_editing() {
+        let cursor_x = 8.0 + bar.cursor_chars() as f32 * char_width;
+        canvas.fill_xy(cursor_x, y, 2.0, block_height, Color::BLACK);
+    }
+}
 
 // Fetch a page. Its `<style>` blocks come along as the page CSS;
 // external stylesheets (`<link>`) are not picked up yet.
@@ -97,22 +135,28 @@ struct App {
     width: u32,
     height: u32,
     history: History,
+    bar: AddressBar,
     alt: bool,
+    control: bool,
 }
 
 impl App {
     fn new() -> Self {
-        App {
+        let mut app = App {
             window: None,
             surface: None,
-            canvas: render(HTML, CSS, WIDTH, HEIGHT),
+            canvas: Canvas::new(WIDTH, HEIGHT),
             html: HTML.to_string(),
             css: CSS.to_string(),
             width: WIDTH,
             height: HEIGHT,
             history: History::new(),
+            bar: AddressBar::new(),
             alt: false,
-        }
+            control: false,
+        };
+        app.render_current();
+        app
     }
 
     fn title(&self) -> &str {
@@ -125,8 +169,16 @@ impl App {
         }
     }
 
+    /// The page rendered under the bar, the bar painted on top.
     fn render_current(&mut self) {
-        self.canvas = render(&self.html, &self.css, self.width, self.height);
+        let page_height = self.height.saturating_sub(BAR_HEIGHT);
+        let mut canvas = Canvas::filled(self.width, self.height, Color::WHITE);
+        if page_height > 0 {
+            let page = render(&self.html, &self.css, self.width, page_height);
+            canvas.blit(&page, 0, BAR_HEIGHT as i32);
+        }
+        paint_bar(&mut canvas, &self.bar);
+        self.canvas = canvas;
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
@@ -153,6 +205,8 @@ impl App {
     fn open(&mut self, url: &str) -> bool {
         if self.load(url) {
             self.history.visit(url);
+            self.bar.show(url);
+            self.render_current();
             self.set_title();
             true
         } else {
@@ -166,6 +220,8 @@ impl App {
         }
         if let Some(url) = self.history.back().map(str::to_string) {
             if self.load(&url) {
+                self.bar.show(&url);
+                self.render_current();
                 self.set_title();
             }
         }
@@ -177,8 +233,66 @@ impl App {
         }
         if let Some(url) = self.history.forward().map(str::to_string) {
             if self.load(&url) {
+                self.bar.show(&url);
+                self.render_current();
                 self.set_title();
             }
+        }
+    }
+
+    /// One key while the bar has focus: type it, move in the text, or act.
+    fn key_in_bar(&mut self, key: &Key) {
+        match key {
+            Key::Named(NamedKey::Enter) => {
+                if let Some(url) = self.bar.submit() {
+                    if !self.open(&url) {
+                        // Fetch failed: the page on screen stays, so the bar
+                        // goes back to showing its url.
+                        if let Some(current) = self.history.current().map(str::to_string) {
+                            self.bar.show(&current);
+                        }
+                        self.render_current();
+                    }
+                } else {
+                    self.bar.unfocus();
+                    self.render_current();
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.bar.cancel();
+                self.render_current();
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.bar.backspace();
+                self.render_current();
+            }
+            Key::Named(NamedKey::Delete) => {
+                self.bar.delete();
+                self.render_current();
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                self.bar.move_left();
+                self.render_current();
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                self.bar.move_right();
+                self.render_current();
+            }
+            Key::Named(NamedKey::Home) => {
+                self.bar.home();
+                self.render_current();
+            }
+            Key::Named(NamedKey::End) => {
+                self.bar.end();
+                self.render_current();
+            }
+            Key::Character(text) => {
+                for c in text.chars() {
+                    self.bar.type_char(c);
+                }
+                self.render_current();
+            }
+            _ => {}
         }
     }
 
@@ -220,14 +334,24 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.alt = modifiers.state().alt_key();
+                self.control = modifiers.state().control_key();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
-                    match event.logical_key {
-                        Key::Named(NamedKey::Escape) => event_loop.exit(),
-                        Key::Named(NamedKey::ArrowLeft) if self.alt => self.go_back(),
-                        Key::Named(NamedKey::ArrowRight) if self.alt => self.go_forward(),
-                        _ => {}
+                    if self.bar.is_editing() {
+                        self.key_in_bar(&event.logical_key);
+                    } else {
+                        match event.logical_key {
+                            Key::Named(NamedKey::Escape) => event_loop.exit(),
+                            Key::Named(NamedKey::ArrowLeft) if self.alt => self.go_back(),
+                            Key::Named(NamedKey::ArrowRight) if self.alt => self.go_forward(),
+                            Key::Character(ref text) if self.control && text.as_str() == "l" => {
+                                self.bar.show(self.history.current().unwrap_or(""));
+                                self.bar.focus();
+                                self.render_current();
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
