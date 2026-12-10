@@ -5,6 +5,7 @@
 //! out.ppm [url]` renders to a file instead of opening a window — handy
 //! where there is no display. Alt+Left goes back, Alt+Right goes forward.
 
+mod address_bar;
 mod navigation;
 mod styles;
 
