@@ -56,6 +56,27 @@ impl Canvas {
         }
     }
 
+    /// Fill a rectangle from raw numbers, clipped to the canvas.
+    pub fn fill_xy(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
+        self.fill_rect(Rect::new(x, y, width, height), color);
+    }
+
+    /// Copy another canvas onto this one at (dx, dy), clipped to the edges
+    /// of both. Pixels that fall outside are skipped.
+    pub fn blit(&mut self, src: &Canvas, dx: i32, dy: i32) {
+        for y in 0..src.height as i32 {
+            for x in 0..src.width as i32 {
+                let tx = dx + x;
+                let ty = dy + y;
+                if tx < 0 || ty < 0 || tx >= self.width as i32 || ty >= self.height as i32 {
+                    continue;
+                }
+                let color = src.pixels[(y * src.width as i32 + x) as usize];
+                self.pixels[(ty * self.width as i32 + tx) as usize] = color;
+            }
+        }
+    }
+
     /// The raw buffer, for handing to a window.
     pub fn buffer(&self) -> &[u32] {
         &self.pixels
@@ -107,6 +128,28 @@ mod tests {
         assert_eq!(canvas.pixel(3, 3), Some(Color::WHITE));
         canvas.fill_rect(Rect::new(10.0, 10.0, 5.0, 5.0), Color::BLACK);
         assert_eq!(canvas.pixel(4, 4), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn blit_copies_pixels_at_an_offset() {
+        let mut dst = Canvas::new(4, 4);
+        let src = Canvas::filled(2, 2, Color::BLACK);
+        dst.blit(&src, 1, 1);
+        assert_eq!(dst.pixel(0, 0), Some(Color::WHITE));
+        assert_eq!(dst.pixel(1, 1), Some(Color::BLACK));
+        assert_eq!(dst.pixel(2, 2), Some(Color::BLACK));
+        assert_eq!(dst.pixel(3, 3), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn blit_clips_at_the_edges() {
+        let mut dst = Canvas::new(3, 3);
+        let src = Canvas::filled(2, 2, Color::BLACK);
+        dst.blit(&src, 2, 2);
+        assert_eq!(dst.pixel(2, 2), Some(Color::BLACK));
+        assert_eq!(dst.pixel(0, 0), Some(Color::WHITE));
+        dst.blit(&src, -1, -1);
+        assert_eq!(dst.pixel(0, 0), Some(Color::BLACK));
     }
 
     #[test]
