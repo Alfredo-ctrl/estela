@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 10: the address bar is on screen — the window shows the current url at the top, Ctrl+L focuses it, type a url and Enter loads it, Escape cancels. Back/forward history works with Alt+Left/Right. External stylesheets (`<link>`) still to come. See `ROADMAP.md` for what's next.
+Day 11: external stylesheets work — a fetched page loads its `<link rel="stylesheet">` files and applies them in document order, mixed with its inline `<style>` blocks. The address bar sits at the top of the window (Ctrl+L to type a url, Enter loads it, Escape cancels) and back/forward history works with Alt+Left/Right. Next up is stage 6, JavaScript. See `ROADMAP.md`.
 
 ## Layout
 

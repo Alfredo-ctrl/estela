@@ -15,11 +15,11 @@ use address_bar::AddressBar;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use estela_net::fetch;
+use estela_net::{fetch, Url};
 use estela_paint::{render, Canvas, Color};
 use navigation::History;
 use softbuffer::{Context, Surface};
-use styles::extract_styles;
+use styles::collect_styles;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -75,10 +75,28 @@ fn paint_bar(canvas: &mut Canvas, bar: &AddressBar) {
     }
 }
 
-// Fetch a page. Its `<style>` blocks come along as the page CSS;
-// external stylesheets (`<link>`) are not picked up yet.
-fn fetch_page(url: &str) -> Result<String, estela_net::Error> {
-    Ok(fetch(url)?.text().to_string())
+// Fetch a page. Its `<style>` blocks and linked stylesheets come along
+// as the page CSS, in document order. A stylesheet that fails to load
+// is skipped — the page still renders without it.
+fn fetch_page(url: &str) -> Result<(String, String), estela_net::Error> {
+    let html = fetch(url)?.text().to_string();
+    let base = Url::parse(url).ok();
+    let css = collect_styles(&html, base.as_ref(), &mut |sheet_url| {
+        match fetch(sheet_url) {
+            Ok(response) if (200..300).contains(&response.status) => {
+                Some(response.text().to_string())
+            }
+            Ok(response) => {
+                eprintln!("stylesheet {sheet_url}: HTTP {}", response.status);
+                None
+            }
+            Err(err) => {
+                eprintln!("could not fetch stylesheet {sheet_url}: {err}");
+                None
+            }
+        }
+    });
+    Ok((html, css))
 }
 
 fn main() {
@@ -188,8 +206,8 @@ impl App {
     /// the page on screen stays as it was.
     fn load(&mut self, url: &str) -> bool {
         match fetch_page(url) {
-            Ok(html) => {
-                self.css = extract_styles(&html);
+            Ok((html, css)) => {
+                self.css = css;
                 self.html = html;
                 self.render_current();
                 true
