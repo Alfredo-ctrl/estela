@@ -1,0 +1,5 @@
+[package]
+name = "estela-js"
+version = "0.1.0"
+edition = "2021"
+description = "JavaScript lexer and parser for the Estela browser, interpreter to follow"
