@@ -1,10 +1,13 @@
 //! JavaScript for Estela, written from scratch.
 //!
-//! Stage 6, first cut: a lexer and a parser that turn source into an AST.
-//! The interpreter that runs the AST comes next.
+//! Stage 6: a lexer and parser that turn source into an AST, plus a
+//! tree-walking interpreter that runs it (values, scopes, closures,
+//! a step limit so a runaway script cannot hang the browser).
 
 pub mod ast;
+pub mod interp;
 pub mod parser;
 pub mod token;
 
+pub use interp::{eval_source, Interpreter, Value};
 pub use parser::parse;
