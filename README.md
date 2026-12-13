@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 12: stage 6 has started — `estela-js` lexes and parses JavaScript into an AST (declarations, functions, if/while, calls, member access, operator precedence). The interpreter that runs it is next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 13: `estela-js` now runs JavaScript — a tree-walking interpreter over the AST (values and coercion, scopes and closures, recursion, const checks, a step limit so a runaway script cannot hang the browser). Wiring `<script>` into the shell is next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 
@@ -13,7 +13,7 @@ Day 12: stage 6 has started — `estela-js` lexes and parses JavaScript into an 
 - `crates/estela-layout` — block and inline layout: box model, styled tree, line wrapping. Platform independent.
 - `crates/estela-paint` — software renderer: canvas, backgrounds, borders, text blocks, PPM export. Platform independent.
 - `crates/estela-net` — HTTP client: URL parsing, HTTP/1.1, TLS via rustls, redirect following. Platform independent.
-- `crates/estela-js` — JavaScript lexer and parser (AST); the interpreter comes next. Platform independent.
+- `crates/estela-js` — JavaScript lexer, parser and tree-walking interpreter. Platform independent.
 - `crates/estela-shell` — desktop shell: a winit window showing the rendered page, with an on-screen address bar (Ctrl+L to type a url, Enter to load it, Escape to cancel, Alt+Left/Right for back/forward). `estela <url>` fetches and renders a page, `estela --screenshot out.ppm [url]` renders to a file instead.
 - The core (HTML, CSS, layout) stays platform independent from day one; shells (desktop first, Android later) live apart.
 
