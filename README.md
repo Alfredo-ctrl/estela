@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 13: `estela-js` now runs JavaScript — a tree-walking interpreter over the AST (values and coercion, scopes and closures, recursion, const checks, a step limit so a runaway script cannot hang the browser). Wiring `<script>` into the shell is next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 14: pages run their `<script>` blocks — inline and external, in document order, sharing one global scope; a script that throws is reported and the rest still run. Objects, arrays and a small DOM are next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 

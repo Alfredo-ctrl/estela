@@ -82,8 +82,9 @@ fn stylesheet_href<'a>(node: &'a Node) -> Option<&'a str> {
 }
 
 // Turn an href into a fetchable url: absolute as-is, `//host/path` keeps
-// the page scheme, anything else resolves against the page url.
-fn resolve_href(base: Option<&Url>, href: &str) -> Option<String> {
+// the page scheme, anything else resolves against the page url. Shared
+// with scripts.rs, which resolves `src` the same way.
+pub(crate) fn resolve_href(base: Option<&Url>, href: &str) -> Option<String> {
     if href.contains("://") {
         return Some(href.to_string());
     }

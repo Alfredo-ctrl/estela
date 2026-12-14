@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 estela-html = { path = "../estela-html" }
+estela-js = { path = "../estela-js" }
 estela-net = { path = "../estela-net" }
 estela-paint = { path = "../estela-paint" }
 softbuffer = "0.4"

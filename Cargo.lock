@@ -408,6 +408,7 @@ name = "estela-shell"
 version = "0.1.0"
 dependencies = [
  "estela-html",
+ "estela-js",
  "estela-net",
  "estela-paint",
  "softbuffer",
