@@ -2,7 +2,7 @@
 
 A browser from scratch in Rust, one piece at a time. Each stage lands with tests.
 
-Stage 6 is under way: the JavaScript lexer and parser landed 12 Dec 2026 and the tree-walking interpreter on 13 Dec; wiring `<script>` into the shell is next.
+Stage 6 is under way: the JavaScript lexer and parser landed 12 Dec 2026, the tree-walking interpreter on 13 Dec and `<script>` wiring in the shell on 14 Dec; objects, arrays and a small DOM are next.
 
 ## Stages
 
@@ -12,7 +12,7 @@ Stage 6 is under way: the JavaScript lexer and parser landed 12 Dec 2026 and the
 3. **Layout** — block, inline, boxes. ✅ Done 5 Dec 2026.
 4. **Painting** — a window showing a rendered page (software renderer + winit). ✅ Done 6 Dec 2026. Text still paints as blocks until the font stage; `color` inherits at paint time for now.
 5. **Networking** — our own HTTP client (TLS via a library, that part isn't written from scratch) + address bar + navigation. ✅ Done 10 Dec 2026 (`estela-net`: URL parsing, HTTP/1.1, TLS via rustls, redirects, 25 tests; TLS handshake verified against a local server, live https fetch not yet tried from this machine). Address bar first cut done 8 Dec 2026 (`estela <url>` fetches and renders a page; `History` back/forward with Alt+Left/Right; relative `Location` redirects resolve). Inline `<style>` done 9 Dec 2026 (fetched pages render with their own styles). On-screen address bar done 10 Dec 2026 (bar shows the current url; Ctrl+L to focus, type, Enter to load, Escape to cancel; page renders under the bar). External `<link>` stylesheets done 11 Dec 2026 (fetched in document order with the inline `<style>` blocks; alternate and print-only sheets skipped; a sheet that fails to load never blocks the page).
-6. **JavaScript** — our own minimal interpreter, in stages. In progress: lexer + parser (`estela-js`, declarations, functions, if/while, calls, precedence, 17 tests) done 12 Dec 2026; tree-walking interpreter done 13 Dec 2026 (values/coercion, scopes, closures, recursion, const checks, step limit, 16 more tests); next wiring `<script>` into the shell, then objects/arrays and a small DOM.
+6. **JavaScript** — our own minimal interpreter, in stages. In progress: lexer + parser (`estela-js`, declarations, functions, if/while, calls, precedence, 17 tests) done 12 Dec 2026; tree-walking interpreter done 13 Dec 2026 (values/coercion, scopes, closures, recursion, const checks, step limit, 16 more tests); `<script>` wiring done 14 Dec 2026 (inline and external scripts run in document order in one shared global scope, a throwing script never stops the rest or the render, data blocks and module scripts skipped for now, 10 more tests); next objects/arrays and a small DOM.
 7. **After that** — flexbox, images, forms, and whatever the roadmap needs next.
 
 ## Design
