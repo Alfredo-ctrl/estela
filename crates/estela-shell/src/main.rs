@@ -5,10 +5,13 @@
 //! focuses it, type a url, Enter loads it, Escape cancels. `estela
 //! --screenshot out.ppm [url]` renders to a file instead of opening a
 //! window — handy where there is no display. Alt+Left goes back, Alt+Right
-//! goes forward.
+//! goes forward. A page's `<script>` blocks run when it loads, inline and
+//! external, in document order; script errors go to stderr, like a
+//! browser console, and never stop the page from rendering.
 
 mod address_bar;
 mod navigation;
+mod scripts;
 mod styles;
 
 use address_bar::AddressBar;
@@ -18,6 +21,7 @@ use std::sync::Arc;
 use estela_net::{fetch, Url};
 use estela_paint::{render, Canvas, Color};
 use navigation::History;
+use scripts::{collect_scripts, run_scripts};
 use softbuffer::{Context, Surface};
 use styles::collect_styles;
 use winit::application::ApplicationHandler;
@@ -31,6 +35,7 @@ const HTML: &str = r#"<html><head><title>Estela</title></head><body>
 <h1>Estela</h1>
 <p>A browser built from scratch, one piece at a time.</p>
 <div class="card"><p>HTML, CSS and layout are our own code.</p></div>
+<script>let pieces = 6; pieces + 1;</script>
 </body></html>"#;
 
 const CSS: &str = r#"body { background-color: #fdfdfd; color: #222222; }
@@ -96,7 +101,34 @@ fn fetch_page(url: &str) -> Result<(String, String), estela_net::Error> {
             }
         }
     });
+    run_page_scripts(&html, base.as_ref());
     Ok((html, css))
+}
+
+// Run the page's scripts once it has loaded: inline blocks and external
+// files in document order, one shared global scope. A script that fails
+// to load is skipped; one that throws is reported and the rest still run.
+fn run_page_scripts(html: &str, base: Option<&Url>) {
+    let sources = collect_scripts(html, base, &mut |script_url| {
+        match fetch(script_url) {
+            Ok(response) if (200..300).contains(&response.status) => {
+                Some(response.text().to_string())
+            }
+            Ok(response) => {
+                eprintln!("script {script_url}: HTTP {}", response.status);
+                None
+            }
+            Err(err) => {
+                eprintln!("could not fetch script {script_url}: {err}");
+                None
+            }
+        }
+    });
+    for result in run_scripts(&sources) {
+        if let Err(err) = result {
+            eprintln!("script error: {err}");
+        }
+    }
 }
 
 fn main() {
@@ -173,6 +205,7 @@ impl App {
             alt: false,
             control: false,
         };
+        run_page_scripts(&app.html, None);
         app.render_current();
         app
     }
