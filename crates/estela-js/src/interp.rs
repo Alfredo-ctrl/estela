@@ -16,7 +16,18 @@ pub enum Value {
         body: Rc<Vec<Stmt>>,
         env: Env,
     },
+    // por referencia, como en JS: dos variables pueden ver el mismo objeto
+    Object(Rc<RefCell<Vec<(String, Value)>>>),
+    Array(Rc<RefCell<Vec<Value>>>),
+    // metodo del motor ya amarrado a su objeto, ej. a.push
+    Builtin {
+        name: &'static str,
+        this: Box<Value>,
+    },
 }
+
+// tope para que a[999999999] = 1 no intente reservar memoria de golpe
+const MAX_ARRAY: usize = 1_000_000;
 
 impl Value {
     pub fn truthy(&self) -> bool {
@@ -25,7 +36,10 @@ impl Value {
             Value::Null | Value::Undefined => false,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::Str(s) => !s.is_empty(),
-            Value::Function { .. } => true,
+            Value::Function { .. }
+            | Value::Object(_)
+            | Value::Array(_)
+            | Value::Builtin { .. } => true,
         }
     }
 
@@ -41,18 +55,44 @@ impl Value {
             }
             Value::Null => 0.0,
             Value::Undefined => f64::NAN,
-            Value::Str(s) => s.trim().parse().unwrap_or(f64::NAN),
-            Value::Function { .. } => f64::NAN,
+            Value::Str(s) => {
+                if s.trim().is_empty() {
+                    0.0
+                } else {
+                    s.trim().parse().unwrap_or(f64::NAN)
+                }
+            }
+            Value::Array(_) => self.to_js_string().trim().parse().unwrap_or(f64::NAN),
+            Value::Function { .. } | Value::Object(_) | Value::Builtin { .. } => f64::NAN,
         }
     }
 
     pub fn to_js_string(&self) -> String {
+        self.to_js_string_depth(0)
+    }
+
+    fn to_js_string_depth(&self, depth: usize) -> String {
         match self {
             Value::Str(s) => s.clone(),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".into(),
             Value::Undefined => "undefined".into(),
-            Value::Function { .. } => "function".into(),
+            Value::Function { .. } | Value::Builtin { .. } => "function".into(),
+            Value::Object(_) => "[object Object]".into(),
+            Value::Array(items) => {
+                if depth > 8 {
+                    return String::new();
+                }
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| match item {
+                        Value::Null | Value::Undefined => String::new(),
+                        other => other.to_js_string_depth(depth + 1),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
             Value::Number(n) => {
                 if n.is_nan() {
                     "NaN".into()
@@ -76,9 +116,9 @@ impl Value {
             Value::Number(_) => "number",
             Value::Str(_) => "string",
             Value::Bool(_) => "boolean",
-            Value::Null => "object",
+            Value::Null | Value::Object(_) | Value::Array(_) => "object",
             Value::Undefined => "undefined",
-            Value::Function { .. } => "function",
+            Value::Function { .. } | Value::Builtin { .. } => "function",
         }
     }
 }
@@ -96,6 +136,9 @@ impl PartialEq for Value {
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Null, Value::Null) | (Value::Undefined, Value::Undefined) => true,
+            // objetos y arreglos comparan por referencia, no por contenido
+            (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+            (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -168,6 +211,7 @@ pub struct Interpreter {
     last: Value,
     // tope para que un while(true) de una pagina no cuelgue todo
     max_steps: usize,
+    this_value: Value,
 }
 
 impl Default for Interpreter {
@@ -183,6 +227,7 @@ impl Interpreter {
             steps: 0,
             last: Value::Undefined,
             max_steps: 1_000_000,
+            this_value: Value::Undefined,
         }
     }
 
@@ -301,28 +346,86 @@ impl Interpreter {
             }
             Expr::Member { object, name } => {
                 let object = self.eval(object, env)?;
-                match (&object, name.as_str()) {
-                    (Value::Str(s), "length") => Ok(Value::Number(s.chars().count() as f64)),
-                    (Value::Null | Value::Undefined, _) => Err(format!(
-                        "TypeError: cannot read '{name}' of {}",
-                        object.to_js_string()
-                    )),
-                    _ => Ok(Value::Undefined),
+                get_member(&object, name)
+            }
+            Expr::Index { object, index } => {
+                let object = self.eval(object, env)?;
+                let key = self.eval(index, env)?.to_js_string();
+                get_member(&object, &key)
+            }
+            Expr::Array(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(match item {
+                        Some(expr) => self.eval(expr, env)?,
+                        None => Value::Undefined,
+                    });
                 }
+                Ok(Value::Array(Rc::new(RefCell::new(values))))
+            }
+            Expr::Object(props) => {
+                let mut values: Vec<(String, Value)> = Vec::new();
+                for (key, expr) in props {
+                    let value = self.eval(expr, env)?;
+                    set_prop(&mut values, key, value);
+                }
+                Ok(Value::Object(Rc::new(RefCell::new(values))))
+            }
+            Expr::Function { params, body } => Ok(Value::Function {
+                params: params.clone(),
+                body: Rc::new(body.clone()),
+                env: env.clone(),
+            }),
+            Expr::This => Ok(self.this_value.clone()),
+            Expr::MemberAssign {
+                object,
+                key,
+                compound,
+                value,
+            } => {
+                let object = self.eval(object, env)?;
+                let key = self.eval(key, env)?.to_js_string();
+                let value = self.eval(value, env)?;
+                let value = match compound {
+                    Some(op) => apply_binary(*op, get_member(&object, &key)?, value),
+                    None => value,
+                };
+                set_member(&object, &key, value.clone())?;
+                Ok(value)
             }
             Expr::Call { callee, args } => {
-                let callee = self.eval(callee, env)?;
+                // o.metodo() amarra this a o; una llamada suelta no
+                let (callee, this_value) = match &**callee {
+                    Expr::Member { object, name } => {
+                        let object = self.eval(object, env)?;
+                        (get_member(&object, name)?, object)
+                    }
+                    Expr::Index { object, index } => {
+                        let object = self.eval(object, env)?;
+                        let key = self.eval(index, env)?.to_js_string();
+                        (get_member(&object, &key)?, object)
+                    }
+                    _ => (self.eval(callee, env)?, Value::Undefined),
+                };
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
                     values.push(self.eval(arg, env)?);
                 }
-                self.call(callee, values)
+                self.call(callee, values, this_value)
             }
             Expr::Binary { op, left, right } => self.binary(*op, left, right, env),
         }
     }
 
-    fn call(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, String> {
+    fn call(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        this_value: Value,
+    ) -> Result<Value, String> {
+        if let Value::Builtin { name, this } = &callee {
+            return call_builtin(name, this, &args);
+        }
         let Value::Function { params, body, env } = callee else {
             return Err(format!(
                 "TypeError: {} is not a function",
@@ -334,7 +437,10 @@ impl Interpreter {
             let value = args.get(i).cloned().unwrap_or(Value::Undefined);
             scope.define(param, value, false);
         }
-        match self.exec_block(&body, &scope)? {
+        let previous = std::mem::replace(&mut self.this_value, this_value);
+        let result = self.exec_block(&body, &scope);
+        self.this_value = previous;
+        match result? {
             Flow::Return(value) => Ok(value),
             Flow::Normal => Ok(Value::Undefined),
         }
@@ -367,36 +473,242 @@ impl Interpreter {
         }
         let left = self.eval(left, env)?;
         let right = self.eval(right, env)?;
-        Ok(match op {
-            BinaryOp::Add => {
-                if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) {
-                    Value::Str(format!("{}{}", left.to_js_string(), right.to_js_string()))
-                } else {
-                    Value::Number(left.to_number() + right.to_number())
+        Ok(apply_binary(op, left, right))
+    }
+}
+
+fn apply_binary(op: BinaryOp, left: Value, right: Value) -> Value {
+    match op {
+        BinaryOp::Add => {
+            // un objeto/arreglo primero se vuelve texto, como en JS
+            let left = to_primitive(&left);
+            let right = to_primitive(&right);
+            if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) {
+                Value::Str(format!("{}{}", left.to_js_string(), right.to_js_string()))
+            } else {
+                Value::Number(left.to_number() + right.to_number())
+            }
+        }
+        BinaryOp::Sub => Value::Number(left.to_number() - right.to_number()),
+        BinaryOp::Mul => Value::Number(left.to_number() * right.to_number()),
+        BinaryOp::Div => Value::Number(left.to_number() / right.to_number()),
+        BinaryOp::Mod => Value::Number(left.to_number() % right.to_number()),
+        BinaryOp::StrictEq => Value::Bool(left == right),
+        BinaryOp::StrictNotEq => Value::Bool(left != right),
+        BinaryOp::Eq => Value::Bool(loose_eq(&left, &right)),
+        BinaryOp::NotEq => Value::Bool(!loose_eq(&left, &right)),
+        BinaryOp::Lt => Value::Bool(compare(&left, &right) == Some(std::cmp::Ordering::Less)),
+        BinaryOp::LtEq => Value::Bool(matches!(
+            compare(&left, &right),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        )),
+        BinaryOp::Gt => Value::Bool(compare(&left, &right) == Some(std::cmp::Ordering::Greater)),
+        BinaryOp::GtEq => Value::Bool(matches!(
+            compare(&left, &right),
+            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+        )),
+        BinaryOp::And | BinaryOp::Or => unreachable!(),
+    }
+}
+
+fn to_primitive(value: &Value) -> Value {
+    match value {
+        Value::Object(_) | Value::Array(_) => Value::Str(value.to_js_string()),
+        other => other.clone(),
+    }
+}
+
+fn set_prop(props: &mut Vec<(String, Value)>, key: &str, value: Value) {
+    if let Some(slot) = props.iter_mut().find(|(name, _)| name == key) {
+        slot.1 = value;
+    } else {
+        props.push((key.to_string(), value));
+    }
+}
+
+fn array_index(key: &str) -> Option<usize> {
+    let index: usize = key.parse().ok()?;
+    // "01" y " 1" no son indices en JS, son propiedades con ese nombre
+    if index.to_string() == key {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+fn builtin(name: &'static str, this: &Value) -> Value {
+    Value::Builtin {
+        name,
+        this: Box::new(this.clone()),
+    }
+}
+
+fn get_member(object: &Value, key: &str) -> Result<Value, String> {
+    match object {
+        Value::Null | Value::Undefined => Err(format!(
+            "TypeError: cannot read '{key}' of {}",
+            object.to_js_string()
+        )),
+        Value::Object(props) => {
+            if let Some((_, value)) = props.borrow().iter().find(|(name, _)| name == key) {
+                return Ok(value.clone());
+            }
+            Ok(match key {
+                "hasOwnProperty" => builtin("hasOwnProperty", object),
+                _ => Value::Undefined,
+            })
+        }
+        Value::Array(items) => {
+            if key == "length" {
+                return Ok(Value::Number(items.borrow().len() as f64));
+            }
+            if let Some(index) = array_index(key) {
+                return Ok(items
+                    .borrow()
+                    .get(index)
+                    .cloned()
+                    .unwrap_or(Value::Undefined));
+            }
+            Ok(match key {
+                "push" => builtin("push", object),
+                "pop" => builtin("pop", object),
+                "join" => builtin("join", object),
+                "indexOf" => builtin("indexOf", object),
+                "includes" => builtin("includes", object),
+                _ => Value::Undefined,
+            })
+        }
+        Value::Str(text) => {
+            if key == "length" {
+                return Ok(Value::Number(text.chars().count() as f64));
+            }
+            if let Some(index) = array_index(key) {
+                return Ok(text
+                    .chars()
+                    .nth(index)
+                    .map(|c| Value::Str(c.to_string()))
+                    .unwrap_or(Value::Undefined));
+            }
+            Ok(match key {
+                "charAt" => builtin("charAt", object),
+                "indexOf" => builtin("indexOf", object),
+                "includes" => builtin("includes", object),
+                "toUpperCase" => builtin("toUpperCase", object),
+                "toLowerCase" => builtin("toLowerCase", object),
+                "trim" => builtin("trim", object),
+                _ => Value::Undefined,
+            })
+        }
+        Value::Function { params, .. } => Ok(match key {
+            "length" => Value::Number(params.len() as f64),
+            _ => Value::Undefined,
+        }),
+        _ => Ok(Value::Undefined),
+    }
+}
+
+fn set_member(object: &Value, key: &str, value: Value) -> Result<(), String> {
+    match object {
+        Value::Null | Value::Undefined => Err(format!(
+            "TypeError: cannot set '{key}' of {}",
+            object.to_js_string()
+        )),
+        Value::Object(props) => {
+            set_prop(&mut props.borrow_mut(), key, value);
+            Ok(())
+        }
+        Value::Array(items) => {
+            let mut items = items.borrow_mut();
+            if key == "length" {
+                let len = value.to_number();
+                if !(0.0..=MAX_ARRAY as f64).contains(&len) || len.fract() != 0.0 {
+                    return Err("RangeError: invalid array length".into());
                 }
+                items.resize(len as usize, Value::Undefined);
+            } else if let Some(index) = array_index(key) {
+                if index >= MAX_ARRAY {
+                    return Err("RangeError: array too large".into());
+                }
+                if index >= items.len() {
+                    items.resize(index + 1, Value::Undefined);
+                }
+                items[index] = value;
             }
-            BinaryOp::Sub => Value::Number(left.to_number() - right.to_number()),
-            BinaryOp::Mul => Value::Number(left.to_number() * right.to_number()),
-            BinaryOp::Div => Value::Number(left.to_number() / right.to_number()),
-            BinaryOp::Mod => Value::Number(left.to_number() % right.to_number()),
-            BinaryOp::StrictEq => Value::Bool(left == right),
-            BinaryOp::StrictNotEq => Value::Bool(left != right),
-            BinaryOp::Eq => Value::Bool(loose_eq(&left, &right)),
-            BinaryOp::NotEq => Value::Bool(!loose_eq(&left, &right)),
-            BinaryOp::Lt => Value::Bool(compare(&left, &right) == Some(std::cmp::Ordering::Less)),
-            BinaryOp::LtEq => Value::Bool(matches!(
-                compare(&left, &right),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-            )),
-            BinaryOp::Gt => {
-                Value::Bool(compare(&left, &right) == Some(std::cmp::Ordering::Greater))
+            // propiedades con nombre en un arreglo: se aceptan y se tiran por ahora
+            Ok(())
+        }
+        // en sloppy mode asignar sobre un primitivo no truena, nomas no pasa nada
+        _ => Ok(()),
+    }
+}
+
+fn call_builtin(name: &str, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
+    match (name, this) {
+        ("push", Value::Array(items)) => {
+            let mut items = items.borrow_mut();
+            if items.len() + args.len() > MAX_ARRAY {
+                return Err("RangeError: array too large".into());
             }
-            BinaryOp::GtEq => Value::Bool(matches!(
-                compare(&left, &right),
-                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
-            )),
-            BinaryOp::And | BinaryOp::Or => unreachable!(),
-        })
+            items.extend(args.iter().cloned());
+            Ok(Value::Number(items.len() as f64))
+        }
+        ("pop", Value::Array(items)) => {
+            Ok(items.borrow_mut().pop().unwrap_or(Value::Undefined))
+        }
+        ("join", Value::Array(items)) => {
+            let sep = match args.first() {
+                Some(value) if !matches!(value, Value::Undefined) => value.to_js_string(),
+                _ => ",".to_string(),
+            };
+            let text = items
+                .borrow()
+                .iter()
+                .map(|item| match item {
+                    Value::Null | Value::Undefined => String::new(),
+                    other => other.to_js_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(&sep);
+            Ok(Value::Str(text))
+        }
+        ("indexOf", Value::Array(items)) => Ok(Value::Number(
+            items
+                .borrow()
+                .iter()
+                .position(|item| *item == arg(0))
+                .map(|i| i as f64)
+                .unwrap_or(-1.0),
+        )),
+        ("includes", Value::Array(items)) => Ok(Value::Bool(
+            items.borrow().iter().any(|item| *item == arg(0)),
+        )),
+        ("hasOwnProperty", Value::Object(props)) => Ok(Value::Bool(
+            props.borrow().iter().any(|(name, _)| *name == arg(0).to_js_string()),
+        )),
+        ("charAt", Value::Str(text)) => {
+            let index = arg(0).to_number();
+            Ok(if index >= 0.0 {
+                text.chars()
+                    .nth(index as usize)
+                    .map(|c| Value::Str(c.to_string()))
+                    .unwrap_or(Value::Str(String::new()))
+            } else {
+                Value::Str(String::new())
+            })
+        }
+        ("indexOf", Value::Str(text)) => Ok(Value::Number(
+            text.find(&arg(0).to_js_string())
+                .map(|byte| text[..byte].chars().count() as f64)
+                .unwrap_or(-1.0),
+        )),
+        ("includes", Value::Str(text)) => {
+            Ok(Value::Bool(text.contains(&arg(0).to_js_string())))
+        }
+        ("toUpperCase", Value::Str(text)) => Ok(Value::Str(text.to_uppercase())),
+        ("toLowerCase", Value::Str(text)) => Ok(Value::Str(text.to_lowercase())),
+        ("trim", Value::Str(text)) => Ok(Value::Str(text.trim().to_string())),
+        _ => Err(format!("TypeError: {name} is not a function")),
     }
 }
 
@@ -406,6 +718,10 @@ fn loose_eq(left: &Value, right: &Value) -> bool {
     }
     match (left, right) {
         (Value::Null, Value::Undefined) | (Value::Undefined, Value::Null) => true,
+        (Value::Null | Value::Undefined, _) | (_, Value::Null | Value::Undefined) => false,
+        // [1] == 1 y [1,2] == '1,2' en JS
+        (Value::Object(_) | Value::Array(_), _) => loose_eq(&to_primitive(left), right),
+        (_, Value::Object(_) | Value::Array(_)) => loose_eq(left, &to_primitive(right)),
         _ => left.to_number() == right.to_number(),
     }
 }
@@ -526,6 +842,56 @@ mod tests {
     fn string_length_member() {
         assert_eq!(run("'estela'.length"), Value::Number(6.0));
         assert!(eval_source("null.length").is_err());
+    }
+
+    #[test]
+    fn objects_read_write_and_share_by_reference() {
+        assert_eq!(run("let o = { x: 1, y: 2 }; o.x + o['y']"), Value::Number(3.0));
+        assert_eq!(run("let o = {}; o.nuevo = 7; o.nuevo"), Value::Number(7.0));
+        // dos variables, un solo objeto: cambiar por una se ve por la otra
+        assert_eq!(run("let a = { n: 1 }; let b = a; b.n = 9; a.n"), Value::Number(9.0));
+        assert_eq!(run("let o = { x: 1 }; o.falta"), Value::Undefined);
+        assert_eq!(run("let x = 5; let o = { x }; o.x"), Value::Number(5.0));
+        assert_eq!(run("let o = { x: 1 }; o.hasOwnProperty('x')"), Value::Bool(true));
+        assert!(eval_source("null.x = 1").is_err());
+    }
+
+    #[test]
+    fn arrays_index_length_and_methods() {
+        assert_eq!(run("let a = [10, 20, 30]; a[1] + a.length"), Value::Number(23.0));
+        assert_eq!(run("let a = [1, 2]; a.push(3); a.join('-')"), Value::Str("1-2-3".into()));
+        assert_eq!(run("let a = [1, 2, 3]; a.pop() + a.length"), Value::Number(5.0));
+        assert_eq!(run("let a = ['x', 'y']; a.indexOf('y')"), Value::Number(1.0));
+        assert_eq!(run("let a = [1, 2]; a.includes(9)"), Value::Bool(false));
+        assert_eq!(run("let a = [1]; a[3] = 4; a.length"), Value::Number(4.0));
+        assert_eq!(run("let a = [1, 2, 3]; a.length = 1; a.join(',')"), Value::Str("1".into()));
+        assert_eq!(run("let a = [1,,3]; a[1]"), Value::Undefined);
+    }
+
+    #[test]
+    fn huge_array_index_is_a_range_error_not_a_crash() {
+        let err = eval_source("let a = []; a[999999999] = 1").unwrap_err();
+        assert!(err.contains("RangeError"));
+        assert!(eval_source("let a = [1]; a.length = -1").is_err());
+    }
+
+    #[test]
+    fn methods_get_this_and_function_expressions_work() {
+        let src = "let contador = { n: 0, sube: function() { this.n += 1; return this.n; } }; contador.sube(); contador.sube()";
+        assert_eq!(run(src), Value::Number(2.0));
+        assert_eq!(run("let doble = function(x) { return x * 2; }; doble(21)"), Value::Number(42.0));
+    }
+
+    #[test]
+    fn objects_and_arrays_coerce_like_js() {
+        assert_eq!(run("[1, 2] + ''"), Value::Str("1,2".into()));
+        assert_eq!(run("[5] - 2"), Value::Number(3.0));
+        assert_eq!(run("[1] == 1"), Value::Bool(true));
+        assert_eq!(run("let a = [1]; a === a"), Value::Bool(true));
+        assert_eq!(run("[1] === [1]"), Value::Bool(false));
+        assert_eq!(run("if ([]) { 1 } else { 2 }"), Value::Number(1.0));
+        assert_eq!(run("'hola'[1]"), Value::Str("o".into()));
+        assert_eq!(run("'  Estela '.trim().toLowerCase()"), Value::Str("estela".into()));
     }
 
     #[test]

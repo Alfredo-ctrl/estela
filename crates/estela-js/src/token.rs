@@ -15,6 +15,7 @@ pub enum Token {
     False,
     Null,
     Undefined,
+    This,
     Plus,
     Minus,
     Star,
@@ -37,6 +38,7 @@ pub enum Token {
     Semi,
     Comma,
     Dot,
+    Colon,
     LParen,
     RParen,
     LBrace,
@@ -104,6 +106,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "false" => Token::False,
                     "null" => Token::Null,
                     "undefined" => Token::Undefined,
+                    "this" => Token::This,
                     _ => Token::Ident(word),
                 });
             }
@@ -129,6 +132,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
             ';' => push1(&mut tokens, Token::Semi, &mut i),
             ',' => push1(&mut tokens, Token::Comma, &mut i),
             '.' => push1(&mut tokens, Token::Dot, &mut i),
+            ':' => push1(&mut tokens, Token::Colon, &mut i),
             '(' => push1(&mut tokens, Token::LParen, &mut i),
             ')' => push1(&mut tokens, Token::RParen, &mut i),
             '{' => push1(&mut tokens, Token::LBrace, &mut i),

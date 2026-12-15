@@ -57,6 +57,24 @@ pub enum Expr {
         object: Box<Expr>,
         name: String,
     },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Array(Vec<Option<Expr>>),
+    Object(Vec<(String, Expr)>),
+    Function {
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
+    This,
+    // o.x = 1, a[0] += 2 y asi
+    MemberAssign {
+        object: Box<Expr>,
+        key: Box<Expr>,
+        compound: Option<BinaryOp>,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

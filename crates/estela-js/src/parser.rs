@@ -168,23 +168,36 @@ impl Parser {
             _ => return Ok(left),
         };
         self.bump();
-        let name = match left {
-            Expr::Ident(name) => name,
-            _ => return Err("invalid assignment target".to_string()),
-        };
         let value = self.assignment()?;
-        let value = match compound {
-            Some(op) => Expr::Binary {
-                op,
-                left: Box::new(Expr::Ident(name.clone())),
-                right: Box::new(value),
-            },
-            None => value,
-        };
-        Ok(Expr::Assign {
-            name,
-            value: Box::new(value),
-        })
+        match left {
+            Expr::Ident(name) => {
+                let value = match compound {
+                    Some(op) => Expr::Binary {
+                        op,
+                        left: Box::new(Expr::Ident(name.clone())),
+                        right: Box::new(value),
+                    },
+                    None => value,
+                };
+                Ok(Expr::Assign {
+                    name,
+                    value: Box::new(value),
+                })
+            }
+            Expr::Member { object, name } => Ok(Expr::MemberAssign {
+                object,
+                key: Box::new(Expr::Literal(Literal::Str(name))),
+                compound,
+                value: Box::new(value),
+            }),
+            Expr::Index { object, index } => Ok(Expr::MemberAssign {
+                object,
+                key: index,
+                compound,
+                value: Box::new(value),
+            }),
+            _ => Err("invalid assignment target".to_string()),
+        }
     }
 
     // precedencia tipo Pratt: || < && < igualdad < comparacion < suma < producto
@@ -248,6 +261,13 @@ impl Parser {
                     object: Box::new(expr),
                     name,
                 };
+            } else if self.eat(&Token::LBracket) {
+                let index = self.expression()?;
+                self.expect(&Token::RBracket)?;
+                expr = Expr::Index {
+                    object: Box::new(expr),
+                    index: Box::new(index),
+                };
             } else if self.eat(&Token::LParen) {
                 let mut args = Vec::new();
                 if !self.at(&Token::RParen) {
@@ -279,6 +299,70 @@ impl Parser {
             Token::Null => Ok(Expr::Literal(Literal::Null)),
             Token::Undefined => Ok(Expr::Literal(Literal::Undefined)),
             Token::Ident(name) => Ok(Expr::Ident(name)),
+            Token::This => Ok(Expr::This),
+            Token::Function => {
+                // nombre opcional, se ignora por ahora
+                if matches!(self.peek(), Token::Ident(_)) {
+                    self.bump();
+                }
+                self.expect(&Token::LParen)?;
+                let mut params = Vec::new();
+                if !self.at(&Token::RParen) {
+                    loop {
+                        params.push(self.ident()?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Token::RParen)?;
+                let body = self.block()?;
+                Ok(Expr::Function { params, body })
+            }
+            Token::LBracket => {
+                let mut items = Vec::new();
+                while !self.at(&Token::RBracket) {
+                    if self.eat(&Token::Comma) {
+                        items.push(None); // hueco, queda undefined
+                        continue;
+                    }
+                    items.push(Some(self.expression()?));
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Token::RBracket)?;
+                Ok(Expr::Array(items))
+            }
+            Token::LBrace => {
+                let mut props = Vec::new();
+                while !self.at(&Token::RBrace) {
+                    let key = match self.bump() {
+                        Token::Ident(name) => name,
+                        Token::Str(name) => name,
+                        Token::Number(n) => {
+                            if n.fract() == 0.0 {
+                                format!("{}", n as i64)
+                            } else {
+                                format!("{n}")
+                            }
+                        }
+                        other => return Err(format!("expected a property name, got {other:?}")),
+                    };
+                    let value = if self.eat(&Token::Colon) {
+                        self.expression()?
+                    } else {
+                        // shorthand: { x } es { x: x }
+                        Expr::Ident(key.clone())
+                    };
+                    props.push((key, value));
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Token::RBrace)?;
+                Ok(Expr::Object(props))
+            }
             Token::LParen => {
                 let expr = self.expression()?;
                 self.expect(&Token::RParen)?;
@@ -388,6 +472,29 @@ mod tests {
             }
             other => panic!("got {other:?}"),
         }
+    }
+
+    #[test]
+    fn array_and_object_literals() {
+        assert!(matches!(first_expr("[1, 2, 3]"), Expr::Array(items) if items.len() == 3));
+        let stmts = parse("let o = { x: 1, y };").unwrap();
+        match &stmts[0] {
+            Stmt::VarDecl { init: Some(Expr::Object(props)), .. } => {
+                assert_eq!(props.len(), 2);
+                assert_eq!(props[0].0, "x");
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn index_and_member_assignment() {
+        assert!(matches!(first_expr("a[0]"), Expr::Index { .. }));
+        assert!(matches!(first_expr("o.x = 1"), Expr::MemberAssign { .. }));
+        assert!(matches!(first_expr("a[i] += 2"), Expr::MemberAssign { compound: Some(BinaryOp::Add), .. }));
+        assert!(parse("1 = 2").is_err());
+        assert!(parse("[1,").is_err());
+        assert!(parse("let o = { x: };").is_err());
     }
 
     #[test]
