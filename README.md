@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 14: pages run their `<script>` blocks — inline and external, in document order, sharing one global scope; a script that throws is reported and the rest still run. Objects, arrays and a small DOM are next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 15: the JavaScript interpreter has objects and arrays — literals, index and member assignment, `push`/`pop`/`join`/`indexOf`/`includes`, function expressions and methods with `this`, all by reference like real JS, with a size cap so a huge index is a `RangeError` instead of a crash. A small DOM is next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 
