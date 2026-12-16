@@ -7,7 +7,8 @@
 //! window — handy where there is no display. Alt+Left goes back, Alt+Right
 //! goes forward. A page's `<script>` blocks run when it loads, inline and
 //! external, in document order; script errors go to stderr, like a
-//! browser console, and never stop the page from rendering.
+//! browser console, and never stop the page from rendering. Scripts
+//! get the live `document`: what they change is what renders.
 
 mod address_bar;
 mod navigation;
@@ -18,6 +19,7 @@ use address_bar::AddressBar;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use estela_dom::Document;
 use estela_net::{fetch, Url};
 use estela_paint::{render, Canvas, Color};
 use navigation::History;
@@ -34,8 +36,11 @@ use winit::window::{Window, WindowId};
 const HTML: &str = r#"<html><head><title>Estela</title></head><body>
 <h1>Estela</h1>
 <p>A browser built from scratch, one piece at a time.</p>
-<div class="card"><p>HTML, CSS and layout are our own code.</p></div>
-<script>let pieces = 6; pieces + 1;</script>
+<div class="card"><p id="estado">HTML, CSS and layout are our own code.</p></div>
+<script>let pieces = 6;
+document.getElementById('estado').textContent =
+  'HTML, CSS, layout and JavaScript are our own code. Pieces so far: ' + (pieces + 1) + '.';
+</script>
 </body></html>"#;
 
 const CSS: &str = r#"body { background-color: #fdfdfd; color: #222222; }
@@ -83,7 +88,7 @@ fn paint_bar(canvas: &mut Canvas, bar: &AddressBar) {
 // Fetch a page. Its `<style>` blocks and linked stylesheets come along
 // as the page CSS, in document order. A stylesheet that fails to load
 // is skipped — the page still renders without it.
-fn fetch_page(url: &str) -> Result<(String, String), estela_net::Error> {
+fn fetch_page(url: &str) -> Result<(String, String, String), estela_net::Error> {
     let html = fetch(url)?.text().to_string();
     let base = Url::parse(url).ok();
     let css = collect_styles(&html, base.as_ref(), &mut |sheet_url| {
@@ -101,14 +106,18 @@ fn fetch_page(url: &str) -> Result<(String, String), estela_net::Error> {
             }
         }
     });
-    run_page_scripts(&html, base.as_ref());
-    Ok((html, css))
+    // los scripts corren contra el documento vivo y lo que dejen es
+    // lo que se renderiza; los estilos se juntaron antes, asi que un
+    // <style> que meta un script todavia no aplica
+    let document = Document::from_html(&html);
+    run_page_scripts(&html, base.as_ref(), &document);
+    Ok((document.to_html(), css, document.title()))
 }
 
 // Run the page's scripts once it has loaded: inline blocks and external
 // files in document order, one shared global scope. A script that fails
 // to load is skipped; one that throws is reported and the rest still run.
-fn run_page_scripts(html: &str, base: Option<&Url>) {
+fn run_page_scripts(html: &str, base: Option<&Url>, document: &Document) {
     let sources = collect_scripts(html, base, &mut |script_url| {
         match fetch(script_url) {
             Ok(response) if (200..300).contains(&response.status) => {
@@ -124,7 +133,7 @@ fn run_page_scripts(html: &str, base: Option<&Url>) {
             }
         }
     });
-    for result in run_scripts(&sources) {
+    for result in run_scripts(&sources, document) {
         if let Err(err) = result {
             eprintln!("script error: {err}");
         }
@@ -182,6 +191,7 @@ struct App {
     canvas: Canvas,
     html: String,
     css: String,
+    page_title: String,
     width: u32,
     height: u32,
     history: History,
@@ -198,6 +208,7 @@ impl App {
             canvas: Canvas::new(WIDTH, HEIGHT),
             html: HTML.to_string(),
             css: CSS.to_string(),
+            page_title: String::new(),
             width: WIDTH,
             height: HEIGHT,
             history: History::new(),
@@ -205,13 +216,20 @@ impl App {
             alt: false,
             control: false,
         };
-        run_page_scripts(&app.html, None);
+        let document = Document::from_html(&app.html);
+        run_page_scripts(&app.html, None, &document);
+        app.html = document.to_html();
+        app.page_title = document.title();
         app.render_current();
         app
     }
 
     fn title(&self) -> &str {
-        self.history.current().unwrap_or("Estela")
+        if !self.page_title.is_empty() {
+            &self.page_title
+        } else {
+            self.history.current().unwrap_or("Estela")
+        }
     }
 
     fn set_title(&self) {
@@ -239,9 +257,10 @@ impl App {
     /// the page on screen stays as it was.
     fn load(&mut self, url: &str) -> bool {
         match fetch_page(url) {
-            Ok((html, css)) => {
+            Ok((html, css, title)) => {
                 self.css = css;
                 self.html = html;
+                self.page_title = title;
                 self.render_current();
                 true
             }

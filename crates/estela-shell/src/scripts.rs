@@ -2,6 +2,7 @@
 //! in document order, sharing one interpreter the way a browser shares
 //! one global scope across a page's scripts.
 
+use estela_dom::Document;
 use estela_html::{parse, Node};
 use estela_js::{Interpreter, Value};
 use estela_net::Url;
@@ -67,10 +68,14 @@ where
 }
 
 /// Run every script in order in one interpreter, so a later script sees
-/// what an earlier one declared. Each script gets its own result: one
-/// that throws does not stop the ones after it, same as a browser.
-pub fn run_scripts(sources: &[String]) -> Vec<Result<Value, String>> {
+/// what an earlier one declared. `document` (and `window.document`) is
+/// the live page: changes scripts make are what renders afterwards.
+/// Each script gets its own result: one that throws does not stop the
+/// ones after it, same as a browser.
+pub fn run_scripts(sources: &[String], document: &Document) -> Vec<Result<Value, String>> {
     let mut interpreter = Interpreter::new();
+    interpreter.define_global("document", document.js_document());
+    interpreter.define_global("window", document.js_window());
     sources
         .iter()
         .map(|source| {
@@ -89,7 +94,8 @@ mod tests {
     }
 
     fn values(html: &str) -> Vec<String> {
-        run_scripts(&inline(html))
+        let document = Document::from_html(html);
+        run_scripts(&inline(html), &document)
             .into_iter()
             .map(|result| match result {
                 Ok(value) => value.to_js_string(),
@@ -163,11 +169,22 @@ mod tests {
         let base = Url::parse("http://example.com/blog/post.html").unwrap();
         let mut fetch = fake_fetch(&[("http://example.com/blog/app.js", "let answer = 42;")]);
         let sources = collect_scripts(html, Some(&base), &mut fetch);
-        let results: Vec<String> = run_scripts(&sources)
+        let document = Document::from_html(html);
+        let results: Vec<String> = run_scripts(&sources, &document)
             .into_iter()
             .map(|r| r.unwrap().to_js_string())
             .collect();
         assert_eq!(results, vec!["undefined", "42"]);
+    }
+
+    #[test]
+    fn scripts_change_the_page_that_renders() {
+        let html = "<h1 id=\"titulo\">antes</h1>            <script>document.getElementById('titulo').textContent = 'despues';</script>            <script>document.title = 'Listo';</script>";
+        let document = Document::from_html(html);
+        let results = run_scripts(&inline(html), &document);
+        assert!(results.iter().all(|result| result.is_ok()));
+        assert!(document.to_html().contains(">despues</h1>"));
+        assert_eq!(document.title(), "Listo");
     }
 
     #[test]
