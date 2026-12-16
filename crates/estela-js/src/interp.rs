@@ -24,6 +24,57 @@ pub enum Value {
         name: &'static str,
         this: Box<Value>,
     },
+    // objeto del anfitrion (el DOM, por ejemplo): vive fuera del
+    // interprete pero se comporta como un objeto de JS
+    Host(HostValue),
+}
+
+/// Lo que un objeto del anfitrion tiene que saber hacer para vivir
+/// dentro del interprete. `get` devuelve None si la propiedad no
+/// existe; los metodos se anuncian devolviendo un Builtin amarrado
+/// al propio objeto y se ejecutan en `call`.
+pub trait HostObject {
+    fn get(&mut self, this: &Value, key: &str) -> Option<Value>;
+    /// True si el anfitrion se quedo con el valor; false deja que el
+    /// interprete lo guarde como propiedad suelta (expando).
+    fn set(&mut self, _key: &str, _value: Value) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn call(&mut self, _name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+        None
+    }
+    fn display(&self) -> String {
+        "[object Object]".into()
+    }
+}
+
+/// Un objeto del anfitrion mas sus propiedades sueltas. La identidad
+/// es el objeto de adentro: dos valores con el mismo objeto son el
+/// mismo objeto en JS (`===`).
+#[derive(Clone)]
+pub struct HostValue {
+    object: Rc<RefCell<dyn HostObject>>,
+    props: Rc<RefCell<Vec<(String, Value)>>>,
+}
+
+impl HostValue {
+    pub fn new(object: impl HostObject + 'static) -> HostValue {
+        HostValue {
+            object: Rc::new(RefCell::new(object)),
+            props: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    /// Direccion del objeto de adentro, para que el anfitrion reconozca
+    /// sus propios objetos cuando vuelven como argumento.
+    pub fn identity(&self) -> usize {
+        Rc::as_ptr(&self.object) as *const () as usize
+    }
+}
+
+/// Un metodo del anfitrion amarrado a su objeto, listo para llamarse.
+pub fn host_method(name: &'static str, this: &Value) -> Value {
+    builtin(name, this)
 }
 
 // tope para que a[999999999] = 1 no intente reservar memoria de golpe
@@ -39,6 +90,7 @@ impl Value {
             Value::Function { .. }
             | Value::Object(_)
             | Value::Array(_)
+            | Value::Host(_)
             | Value::Builtin { .. } => true,
         }
     }
@@ -63,7 +115,10 @@ impl Value {
                 }
             }
             Value::Array(_) => self.to_js_string().trim().parse().unwrap_or(f64::NAN),
-            Value::Function { .. } | Value::Object(_) | Value::Builtin { .. } => f64::NAN,
+            Value::Function { .. }
+            | Value::Object(_)
+            | Value::Host(_)
+            | Value::Builtin { .. } => f64::NAN,
         }
     }
 
@@ -79,6 +134,7 @@ impl Value {
             Value::Undefined => "undefined".into(),
             Value::Function { .. } | Value::Builtin { .. } => "function".into(),
             Value::Object(_) => "[object Object]".into(),
+            Value::Host(host) => host.object.borrow().display(),
             Value::Array(items) => {
                 if depth > 8 {
                     return String::new();
@@ -116,7 +172,7 @@ impl Value {
             Value::Number(_) => "number",
             Value::Str(_) => "string",
             Value::Bool(_) => "boolean",
-            Value::Null | Value::Object(_) | Value::Array(_) => "object",
+            Value::Null | Value::Object(_) | Value::Array(_) | Value::Host(_) => "object",
             Value::Undefined => "undefined",
             Value::Function { .. } | Value::Builtin { .. } => "function",
         }
@@ -139,6 +195,7 @@ impl PartialEq for Value {
             // objetos y arreglos comparan por referencia, no por contenido
             (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
             (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),
+            (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(&a.object, &b.object),
             _ => false,
         }
     }
@@ -229,6 +286,12 @@ impl Interpreter {
             max_steps: 1_000_000,
             this_value: Value::Undefined,
         }
+    }
+
+    /// Deja un valor listo como global antes de correr scripts,
+    /// asi entra `document` a la pagina.
+    pub fn define_global(&mut self, name: &str, value: Value) {
+        self.global.define(name, value, false);
     }
 
     pub fn run(&mut self, program: &[Stmt]) -> Result<Value, String> {
@@ -513,7 +576,9 @@ fn apply_binary(op: BinaryOp, left: Value, right: Value) -> Value {
 
 fn to_primitive(value: &Value) -> Value {
     match value {
-        Value::Object(_) | Value::Array(_) => Value::Str(value.to_js_string()),
+        Value::Object(_) | Value::Array(_) | Value::Host(_) => {
+            Value::Str(value.to_js_string())
+        }
         other => other.clone(),
     }
 }
@@ -603,6 +668,17 @@ fn get_member(object: &Value, key: &str) -> Result<Value, String> {
             "length" => Value::Number(params.len() as f64),
             _ => Value::Undefined,
         }),
+        Value::Host(host) => {
+            if let Some(value) = host.object.borrow_mut().get(object, key) {
+                return Ok(value);
+            }
+            let props = host.props.borrow();
+            Ok(props
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .unwrap_or(Value::Undefined))
+        }
         _ => Ok(Value::Undefined),
     }
 }
@@ -637,12 +713,25 @@ fn set_member(object: &Value, key: &str, value: Value) -> Result<(), String> {
             // propiedades con nombre en un arreglo: se aceptan y se tiran por ahora
             Ok(())
         }
+        Value::Host(host) => {
+            if host.object.borrow_mut().set(key, value.clone())? {
+                return Ok(());
+            }
+            set_prop(&mut host.props.borrow_mut(), key, value);
+            Ok(())
+        }
         // en sloppy mode asignar sobre un primitivo no truena, nomas no pasa nada
         _ => Ok(()),
     }
 }
 
 fn call_builtin(name: &str, this: &Value, args: &[Value]) -> Result<Value, String> {
+    if let Value::Host(host) = this {
+        if let Some(result) = host.object.borrow_mut().call(name, args) {
+            return result;
+        }
+        return Err(format!("TypeError: {name} is not a function"));
+    }
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
     match (name, this) {
         ("push", Value::Array(items)) => {
@@ -720,8 +809,12 @@ fn loose_eq(left: &Value, right: &Value) -> bool {
         (Value::Null, Value::Undefined) | (Value::Undefined, Value::Null) => true,
         (Value::Null | Value::Undefined, _) | (_, Value::Null | Value::Undefined) => false,
         // [1] == 1 y [1,2] == '1,2' en JS
-        (Value::Object(_) | Value::Array(_), _) => loose_eq(&to_primitive(left), right),
-        (_, Value::Object(_) | Value::Array(_)) => loose_eq(left, &to_primitive(right)),
+        (Value::Object(_) | Value::Array(_) | Value::Host(_), _) => {
+            loose_eq(&to_primitive(left), right)
+        }
+        (_, Value::Object(_) | Value::Array(_) | Value::Host(_)) => {
+            loose_eq(left, &to_primitive(right))
+        }
         _ => left.to_number() == right.to_number(),
     }
 }
@@ -892,6 +985,57 @@ mod tests {
         assert_eq!(run("if ([]) { 1 } else { 2 }"), Value::Number(1.0));
         assert_eq!(run("'hola'[1]"), Value::Str("o".into()));
         assert_eq!(run("'  Estela '.trim().toLowerCase()"), Value::Str("estela".into()));
+    }
+
+    struct Counter {
+        n: f64,
+    }
+
+    impl HostObject for Counter {
+        fn get(&mut self, this: &Value, key: &str) -> Option<Value> {
+            match key {
+                "n" => Some(Value::Number(self.n)),
+                "bump" => Some(host_method("bump", this)),
+                _ => None,
+            }
+        }
+        fn set(&mut self, key: &str, value: Value) -> Result<bool, String> {
+            if key == "n" {
+                self.n = value.to_number();
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        fn call(&mut self, name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+            match name {
+                "bump" => {
+                    self.n += 1.0;
+                    Some(Ok(Value::Number(self.n)))
+                }
+                _ => None,
+            }
+        }
+        fn display(&self) -> String {
+            "[object Counter]".into()
+        }
+    }
+
+    #[test]
+    fn host_objects_read_write_and_keep_identity() {
+        let counter = Value::Host(HostValue::new(Counter { n: 1.0 }));
+        let mut interpreter = Interpreter::new();
+        interpreter.define_global("counter", counter.clone());
+        let program = crate::parser::parse("counter.bump(); counter.n = 41; counter.n + 1").unwrap();
+        assert_eq!(interpreter.run(&program).unwrap(), Value::Number(42.0));
+        // propiedades sueltas y display, como un objeto de verdad
+        let program =
+            crate::parser::parse("counter.nota = 'hola'; counter.nota + counter").unwrap();
+        assert_eq!(
+            interpreter.run(&program).unwrap(),
+            Value::Str("hola[object Counter]".into())
+        );
+        let program = crate::parser::parse("counter === counter").unwrap();
+        assert_eq!(interpreter.run(&program).unwrap(), Value::Bool(true));
     }
 
     #[test]

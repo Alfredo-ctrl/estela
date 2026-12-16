@@ -9,5 +9,5 @@ pub mod interp;
 pub mod parser;
 pub mod token;
 
-pub use interp::{eval_source, Interpreter, Value};
+pub use interp::{eval_source, host_method, HostObject, HostValue, Interpreter, Value};
 pub use parser::parse;
