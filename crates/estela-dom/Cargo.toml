@@ -1,0 +1,10 @@
+[package]
+name = "estela-dom"
+version = "0.1.0"
+edition = "2021"
+description = "A small DOM for Estela: the parsed tree scripts can read and change"
+
+[dependencies]
+estela-css = { path = "../estela-css" }
+estela-html = { path = "../estela-html" }
+estela-js = { path = "../estela-js" }
