@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 15: the JavaScript interpreter has objects and arrays — literals, index and member assignment, `push`/`pop`/`join`/`indexOf`/`includes`, function expressions and methods with `this`, all by reference like real JS, with a size cap so a huge index is a `RangeError` instead of a crash. A small DOM is next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 16: scripts get a small DOM — `document.getElementById`, `querySelector`/`querySelectorAll` (compound and descendant selectors, cached after parsing), `createElement`, `appendChild`, `textContent`, `innerHTML`, `classList`, attributes and `document.title`. The same node is always the same object, and what scripts change is what renders. Events are next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 
@@ -13,7 +13,8 @@ Day 15: the JavaScript interpreter has objects and arrays — literals, index an
 - `crates/estela-layout` — block and inline layout: box model, styled tree, line wrapping. Platform independent.
 - `crates/estela-paint` — software renderer: canvas, backgrounds, borders, text blocks, PPM export. Platform independent.
 - `crates/estela-net` — HTTP client: URL parsing, HTTP/1.1, TLS via rustls, redirect following. Platform independent.
-- `crates/estela-js` — JavaScript lexer, parser and tree-walking interpreter. Platform independent.
+- `crates/estela-js` — JavaScript lexer, parser and tree-walking interpreter, with host objects so the DOM can live inside it. Platform independent.
+- `crates/estela-dom` — a small DOM over the parsed tree: stable node identity, selectors, mutation, serialization back to HTML. Platform independent.
 - `crates/estela-shell` — desktop shell: a winit window showing the rendered page, with an on-screen address bar (Ctrl+L to type a url, Enter to load it, Escape to cancel, Alt+Left/Right for back/forward). `estela <url>` fetches and renders a page, `estela --screenshot out.ppm [url]` renders to a file instead.
 - The core (HTML, CSS, layout) stays platform independent from day one; shells (desktop first, Android later) live apart.
 

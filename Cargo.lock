@@ -371,6 +371,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "estela-dom"
+version = "0.1.0"
+dependencies = [
+ "estela-css",
+ "estela-html",
+ "estela-js",
+]
+
+[[package]]
 name = "estela-html"
 version = "0.1.0"
 
@@ -407,6 +416,7 @@ dependencies = [
 name = "estela-shell"
 version = "0.1.0"
 dependencies = [
+ "estela-dom",
  "estela-html",
  "estela-js",
  "estela-net",
