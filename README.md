@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 16: scripts get a small DOM — `document.getElementById`, `querySelector`/`querySelectorAll` (compound and descendant selectors, cached after parsing), `createElement`, `appendChild`, `textContent`, `innerHTML`, `classList`, attributes and `document.title`. The same node is always the same object, and what scripts change is what renders. Events are next. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 17: events — `addEventListener`/`removeEventListener` with capture, target and bubble phases up the ancestor chain, `stopPropagation`/`preventDefault`, `{once: true}`, `onclick`, `element.click()` and `dispatchEvent`. `DOMContentLoaded` and `load` fire after a page's scripts run, and what listeners change is what renders. The small DOM from day 16 (`getElementById`, `querySelector`/`querySelectorAll`, `createElement`, `textContent`, `innerHTML`, `classList`, `document.title`) is still the surface scripts touch. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 
