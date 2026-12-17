@@ -33,14 +33,17 @@ pub enum Value {
 /// dentro del interprete. `get` devuelve None si la propiedad no
 /// existe; los metodos se anuncian devolviendo un Builtin amarrado
 /// al propio objeto y se ejecutan en `call`.
+// Los metodos toman &self a proposito: un listener de eventos corre
+// dentro de la llamada que disparo el evento y puede volver a tocar
+// el mismo objeto, asi que el anfitrion usa interior mutability.
 pub trait HostObject {
-    fn get(&mut self, this: &Value, key: &str) -> Option<Value>;
+    fn get(&self, this: &Value, key: &str) -> Option<Value>;
     /// True si el anfitrion se quedo con el valor; false deja que el
     /// interprete lo guarde como propiedad suelta (expando).
-    fn set(&mut self, _key: &str, _value: Value) -> Result<bool, String> {
+    fn set(&self, _key: &str, _value: Value) -> Result<bool, String> {
         Ok(false)
     }
-    fn call(&mut self, _name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+    fn call(&self, _name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
         None
     }
     fn display(&self) -> String {
@@ -93,6 +96,36 @@ impl Value {
             | Value::Host(_)
             | Value::Builtin { .. } => true,
         }
+    }
+
+    /// True si los dos valores son el mismo objeto/funcion, no solo
+    /// iguales: asi removeEventListener reconoce el callback exacto.
+    pub fn same_reference(&self, other: &Value) -> bool {
+        match (self, other) {
+            (
+                Value::Function {
+                    body: a, env: env_a, ..
+                },
+                Value::Function {
+                    body: b, env: env_b, ..
+                },
+            ) => Rc::ptr_eq(a, b) && Rc::ptr_eq(&env_a.0, &env_b.0),
+            (
+                Value::Builtin {
+                    name: a,
+                    this: this_a,
+                },
+                Value::Builtin {
+                    name: b,
+                    this: this_b,
+                },
+            ) => a == b && this_a.same_reference(this_b),
+            _ => self == other,
+        }
+    }
+
+    pub fn is_callable(&self) -> bool {
+        matches!(self, Value::Function { .. } | Value::Builtin { .. })
     }
 
     pub fn to_number(&self) -> f64 {
@@ -292,6 +325,17 @@ impl Interpreter {
     /// asi entra `document` a la pagina.
     pub fn define_global(&mut self, name: &str, value: Value) {
         self.global.define(name, value, false);
+    }
+
+    /// Llama un valor de JS desde el anfitrion, ej. un listener de
+    /// eventos que la pagina registro y el motor dispara despues.
+    pub fn call_value(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        this_value: Value,
+    ) -> Result<Value, String> {
+        self.call(callee, args, this_value)
     }
 
     pub fn run(&mut self, program: &[Stmt]) -> Result<Value, String> {
@@ -669,7 +713,7 @@ fn get_member(object: &Value, key: &str) -> Result<Value, String> {
             _ => Value::Undefined,
         }),
         Value::Host(host) => {
-            if let Some(value) = host.object.borrow_mut().get(object, key) {
+            if let Some(value) = host.object.borrow().get(object, key) {
                 return Ok(value);
             }
             let props = host.props.borrow();
@@ -714,7 +758,7 @@ fn set_member(object: &Value, key: &str, value: Value) -> Result<(), String> {
             Ok(())
         }
         Value::Host(host) => {
-            if host.object.borrow_mut().set(key, value.clone())? {
+            if host.object.borrow().set(key, value.clone())? {
                 return Ok(());
             }
             set_prop(&mut host.props.borrow_mut(), key, value);
@@ -727,7 +771,7 @@ fn set_member(object: &Value, key: &str, value: Value) -> Result<(), String> {
 
 fn call_builtin(name: &str, this: &Value, args: &[Value]) -> Result<Value, String> {
     if let Value::Host(host) = this {
-        if let Some(result) = host.object.borrow_mut().call(name, args) {
+        if let Some(result) = host.object.borrow().call(name, args) {
             return result;
         }
         return Err(format!("TypeError: {name} is not a function"));
@@ -988,29 +1032,29 @@ mod tests {
     }
 
     struct Counter {
-        n: f64,
+        n: RefCell<f64>,
     }
 
     impl HostObject for Counter {
-        fn get(&mut self, this: &Value, key: &str) -> Option<Value> {
+        fn get(&self, this: &Value, key: &str) -> Option<Value> {
             match key {
-                "n" => Some(Value::Number(self.n)),
+                "n" => Some(Value::Number(*self.n.borrow())),
                 "bump" => Some(host_method("bump", this)),
                 _ => None,
             }
         }
-        fn set(&mut self, key: &str, value: Value) -> Result<bool, String> {
+        fn set(&self, key: &str, value: Value) -> Result<bool, String> {
             if key == "n" {
-                self.n = value.to_number();
+                *self.n.borrow_mut() = value.to_number();
                 return Ok(true);
             }
             Ok(false)
         }
-        fn call(&mut self, name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+        fn call(&self, name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
             match name {
                 "bump" => {
-                    self.n += 1.0;
-                    Some(Ok(Value::Number(self.n)))
+                    *self.n.borrow_mut() += 1.0;
+                    Some(Ok(Value::Number(*self.n.borrow())))
                 }
                 _ => None,
             }
@@ -1022,7 +1066,7 @@ mod tests {
 
     #[test]
     fn host_objects_read_write_and_keep_identity() {
-        let counter = Value::Host(HostValue::new(Counter { n: 1.0 }));
+        let counter = Value::Host(HostValue::new(Counter { n: RefCell::new(1.0) }));
         let mut interpreter = Interpreter::new();
         interpreter.define_global("counter", counter.clone());
         let program = crate::parser::parse("counter.bump(); counter.n = 41; counter.n + 1").unwrap();
@@ -1036,6 +1080,36 @@ mod tests {
         );
         let program = crate::parser::parse("counter === counter").unwrap();
         assert_eq!(interpreter.run(&program).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
+    fn host_can_call_a_page_function_back() {
+        // lo que necesita un listener: la pagina deja la funcion y
+        // el motor la llama despues, con su this y sus argumentos
+        let mut interpreter = Interpreter::new();
+        let program = crate::parser::parse(
+            "let seen = ''; function saluda(quien) { seen = this.nombre + ' ' + quien; } saluda;",
+        )
+        .unwrap();
+        let callback = interpreter.run(&program).unwrap();
+        assert!(callback.is_callable());
+        assert!(callback.same_reference(&callback.clone()));
+        let this = Value::Object(Rc::new(RefCell::new(vec![(
+            "nombre".to_string(),
+            Value::Str("hola".into()),
+        )])));
+        interpreter
+            .call_value(callback, vec![Value::Str("estela".into())], this)
+            .unwrap();
+        let program = crate::parser::parse("seen").unwrap();
+        assert_eq!(
+            interpreter.run(&program).unwrap(),
+            Value::Str("hola estela".into())
+        );
+        // dos funciones distintas no son la misma referencia
+        let program = crate::parser::parse("function otra() {} otra;").unwrap();
+        let otra = interpreter.run(&program).unwrap();
+        assert!(!otra.same_reference(&Value::Undefined));
     }
 
     #[test]
