@@ -76,13 +76,22 @@ pub fn run_scripts(sources: &[String], document: &Document) -> Vec<Result<Value,
     let mut interpreter = Interpreter::new();
     interpreter.define_global("document", document.js_document());
     interpreter.define_global("window", document.js_window());
-    sources
+    let mut results: Vec<Result<Value, String>> = sources
         .iter()
         .map(|source| {
             let program = estela_js::parse(source)?;
             interpreter.run(&program)
         })
-        .collect()
+        .collect();
+    // ya corrieron los scripts: la pagina avisa que esta lista, en
+    // el orden de un navegador. Lo que los listeners cambien es lo
+    // que se renderiza, igual que con los scripts.
+    for kind in ["DOMContentLoaded", "load"] {
+        for err in document.dispatch_event(kind, true) {
+            results.push(Err(err));
+        }
+    }
+    results
 }
 
 #[cfg(test)]
@@ -185,6 +194,20 @@ mod tests {
         assert!(results.iter().all(|result| result.is_ok()));
         assert!(document.to_html().contains(">despues</h1>"));
         assert_eq!(document.title(), "Listo");
+    }
+
+    #[test]
+    fn dom_content_loaded_fires_after_scripts() {
+        let html = "<h1 id=\"titulo\">antes</h1>\
+            <script>document.addEventListener('DOMContentLoaded', function() { \
+              document.getElementById('titulo').textContent = 'listo'; });</script>\
+            <script>document.addEventListener('load', function() { \
+              document.title = 'Cargado'; });</script>";
+        let document = Document::from_html(html);
+        let results = run_scripts(&inline(html), &document);
+        assert!(results.iter().all(|result| result.is_ok()));
+        assert!(document.to_html().contains(">listo</h1>"));
+        assert_eq!(document.title(), "Cargado");
     }
 
     #[test]
