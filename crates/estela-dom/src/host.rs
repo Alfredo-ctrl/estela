@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use estela_js::{host_method, HostObject, HostValue, Value};
 
-use crate::{Dom, Kind};
+use crate::{dispatch, Dom, EventState, Kind, Listener};
 
 /// The one JS object for a node, created on first use and kept, so
 /// finding the same node twice gives the same object.
@@ -50,6 +50,8 @@ fn arg_node(dom: &Rc<RefCell<Dom>>, value: Option<&Value>) -> Result<usize, Stri
         _ => Err("TypeError: expected a node".into()),
     }
 }
+
+const EVENT_METHODS: &[&str] = &["addEventListener", "removeEventListener", "dispatchEvent"];
 
 const DOCUMENT_METHODS: &[&str] = &[
     "getElementById",
@@ -145,7 +147,7 @@ impl NodeHost {
 }
 
 impl HostObject for NodeHost {
-    fn get(&mut self, this: &Value, key: &str) -> Option<Value> {
+    fn get(&self, this: &Value, key: &str) -> Option<Value> {
         let is_document = self.kind_is_document();
         let is_element = self.kind_is_element();
         let methods = if is_document {
@@ -161,6 +163,23 @@ impl HostObject for NodeHost {
                 methods.iter().find(|name| **name == key).unwrap(),
                 this,
             ));
+        }
+        if EVENT_METHODS.contains(&key) || (is_element && key == "click") {
+            let name: &'static str = match key {
+                "addEventListener" => "addEventListener",
+                "removeEventListener" => "removeEventListener",
+                "dispatchEvent" => "dispatchEvent",
+                _ => "click",
+            };
+            return Some(host_method(name, this));
+        }
+        if key == "onclick" {
+            return Some(
+                self.dom
+                    .borrow()
+                    .property_handler(self.id, "click")
+                    .unwrap_or(Value::Null),
+            );
         }
 
         let dom = self.dom.borrow();
@@ -288,7 +307,18 @@ impl HostObject for NodeHost {
         Some(value)
     }
 
-    fn set(&mut self, key: &str, value: Value) -> Result<bool, String> {
+    fn set(&self, key: &str, value: Value) -> Result<bool, String> {
+        if key == "onclick" {
+            let callback = if value.is_callable() {
+                Some(value)
+            } else {
+                None
+            };
+            self.dom
+                .borrow_mut()
+                .set_property_handler(self.id, "click", callback);
+            return Ok(true);
+        }
         let text = value.to_js_string();
         let is_document = self.kind_is_document();
         let is_element = self.kind_is_element();
@@ -356,7 +386,7 @@ impl HostObject for NodeHost {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    fn call(&self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
         let result = match name {
             "getElementById" => {
                 let wanted = arg_text(args, 0);
@@ -458,6 +488,57 @@ impl HostObject for NodeHost {
                 self.dom.borrow_mut().remove_attribute(self.id, &name);
                 Ok(Value::Undefined)
             }
+            "addEventListener" => {
+                let kind = arg_text(args, 0);
+                match args.get(1) {
+                    Some(callback) if callback.is_callable() => {
+                        let (capture, once) = listener_options(args.get(2));
+                        self.dom.borrow_mut().add_listener(
+                            self.id,
+                            Listener {
+                                kind,
+                                callback: callback.clone(),
+                                capture,
+                                once,
+                                property: false,
+                            },
+                        );
+                        Ok(Value::Undefined)
+                    }
+                    Some(Value::Null) | Some(Value::Undefined) | None => Ok(Value::Undefined),
+                    _ => Err("TypeError: listener is not a function".into()),
+                }
+            }
+            "removeEventListener" => {
+                if let Some(callback) = args.get(1) {
+                    let (capture, _) = listener_options(args.get(2));
+                    self.dom.borrow_mut().remove_listener(
+                        self.id,
+                        &arg_text(args, 0),
+                        callback,
+                        capture,
+                    );
+                }
+                Ok(Value::Undefined)
+            }
+            "dispatchEvent" => match event_init(args.first()) {
+                Some((kind, bubbles, cancelable)) => {
+                    let (not_canceled, errors) =
+                        dispatch(&self.dom, self.id, &kind, bubbles, cancelable);
+                    for err in errors {
+                        eprintln!("script error: {err}");
+                    }
+                    Ok(Value::Bool(not_canceled))
+                }
+                None => Err("TypeError: dispatchEvent needs an event with a type".into()),
+            },
+            "click" => {
+                let (_, errors) = dispatch(&self.dom, self.id, "click", true, true);
+                for err in errors {
+                    eprintln!("script error: {err}");
+                }
+                Ok(Value::Undefined)
+            }
             _ => return None,
         };
         Some(result)
@@ -520,7 +601,7 @@ impl ClassList {
 }
 
 impl HostObject for ClassList {
-    fn get(&mut self, this: &Value, key: &str) -> Option<Value> {
+    fn get(&self, this: &Value, key: &str) -> Option<Value> {
         match key {
             "length" => Some(Value::Number(
                 self.dom.borrow().classes(self.id).len() as f64,
@@ -545,7 +626,7 @@ impl HostObject for ClassList {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    fn call(&self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
         let result = match name {
             "add" => match Self::checked(args) {
                 Ok(names) => {
@@ -610,5 +691,117 @@ impl HostObject for ClassList {
             .attribute(self.id, "class")
             .unwrap_or_default()
             .to_string()
+    }
+}
+
+// addEventListener(type, fn, true) o con objeto {capture, once}
+fn listener_options(options: Option<&Value>) -> (bool, bool) {
+    match options {
+        Some(Value::Object(props)) => {
+            let props = props.borrow();
+            let flag = |name: &str| {
+                props
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.truthy())
+                    .unwrap_or(false)
+            };
+            (flag("capture"), flag("once"))
+        }
+        Some(value) => (value.truthy(), false),
+        None => (false, false),
+    }
+}
+
+// dispatchEvent({type: 'ping', bubbles: true}): todavia no hay
+// constructor Event, asi que el objeto plano es la forma de crearlos
+fn event_init(value: Option<&Value>) -> Option<(String, bool, bool)> {
+    let Some(Value::Object(props)) = value else {
+        return None;
+    };
+    let props = props.borrow();
+    let get = |name: &str| {
+        props
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    let kind = get("type")?.to_js_string();
+    if kind.is_empty() {
+        return None;
+    }
+    Some((
+        kind,
+        get("bubbles").map(|v| v.truthy()).unwrap_or(false),
+        get("cancelable").map(|v| v.truthy()).unwrap_or(false),
+    ))
+}
+
+/// El objeto que reciben los listeners: lee y toca el estado vivo
+/// del despacho, asi currentTarget y defaultPrevented son de verdad.
+pub fn event_value(dom: &Rc<RefCell<Dom>>, state: &Rc<RefCell<EventState>>) -> Value {
+    Value::Host(HostValue::new(EventHost {
+        dom: dom.clone(),
+        state: state.clone(),
+    }))
+}
+
+struct EventHost {
+    dom: Rc<RefCell<Dom>>,
+    state: Rc<RefCell<EventState>>,
+}
+
+impl HostObject for EventHost {
+    fn get(&self, this: &Value, key: &str) -> Option<Value> {
+        match key {
+            "preventDefault" | "stopPropagation" | "stopImmediatePropagation" => {
+                let name: &'static str = match key {
+                    "preventDefault" => "preventDefault",
+                    "stopPropagation" => "stopPropagation",
+                    _ => "stopImmediatePropagation",
+                };
+                Some(host_method(name, this))
+            }
+            "type" => Some(Value::Str(self.state.borrow().kind.clone())),
+            "bubbles" => Some(Value::Bool(self.state.borrow().bubbles)),
+            "cancelable" => Some(Value::Bool(self.state.borrow().cancelable)),
+            "defaultPrevented" => Some(Value::Bool(self.state.borrow().default_prevented)),
+            "eventPhase" => Some(Value::Number(self.state.borrow().phase as f64)),
+            "target" => {
+                let target = self.state.borrow().target;
+                Some(node_value(&self.dom, target))
+            }
+            "currentTarget" => {
+                let current = self.state.borrow().current;
+                Some(
+                    current
+                        .map(|id| node_value(&self.dom, id))
+                        .unwrap_or(Value::Null),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn call(&self, name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+        let mut state = self.state.borrow_mut();
+        match name {
+            "preventDefault" => {
+                if state.cancelable {
+                    state.default_prevented = true;
+                }
+            }
+            "stopPropagation" => state.stop = true,
+            "stopImmediatePropagation" => {
+                state.stop = true;
+                state.stop_immediate = true;
+            }
+            _ => return None,
+        }
+        Some(Ok(Value::Undefined))
+    }
+
+    fn display(&self) -> String {
+        "[object Event]".into()
     }
 }

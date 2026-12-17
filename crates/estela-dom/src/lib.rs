@@ -14,7 +14,7 @@ use std::rc::Rc;
 use estela_css::Selector;
 use estela_html::dom::VOID_ELEMENTS;
 use estela_html::{parse, Element, Node};
-use estela_js::Value;
+use estela_js::{Interpreter, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -34,9 +34,36 @@ struct DomNode {
     children: Vec<usize>,
 }
 
+/// Un listener registrado con addEventListener (o via onclick).
+#[derive(Clone)]
+struct Listener {
+    kind: String,
+    callback: Value,
+    capture: bool,
+    once: bool,
+    // true si vino de la propiedad onclick: solo puede haber uno
+    property: bool,
+}
+
+/// El estado de un evento mientras viaja por el arbol. El objeto que
+/// ven los scripts (host.rs) lee y toca este mismo estado.
+struct EventState {
+    kind: String,
+    target: usize,
+    current: Option<usize>,
+    bubbles: bool,
+    cancelable: bool,
+    default_prevented: bool,
+    stop: bool,
+    stop_immediate: bool,
+    // 1 captura, 2 en el target, 3 burbuja, como en el DOM
+    phase: u8,
+}
+
 struct Dom {
     nodes: Vec<DomNode>,
     root: usize,
+    listeners: HashMap<usize, Vec<Listener>>,
     // un solo objeto JS por nodo, para que === diga la verdad
     wrappers: HashMap<usize, Value>,
     // identidad del objeto JS -> nodo, para reconocer argumentos
@@ -268,6 +295,56 @@ impl Dom {
             .collect())
     }
 
+    fn add_listener(&mut self, id: usize, listener: Listener) {
+        let list = self.listeners.entry(id).or_default();
+        // registrar el mismo callback dos veces no lo duplica
+        let duplicate = list.iter().any(|old| {
+            !old.property
+                && !listener.property
+                && old.kind == listener.kind
+                && old.capture == listener.capture
+                && old.callback.same_reference(&listener.callback)
+        });
+        if !duplicate {
+            list.push(listener);
+        }
+    }
+
+    fn remove_listener(&mut self, id: usize, kind: &str, callback: &Value, capture: bool) {
+        if let Some(list) = self.listeners.get_mut(&id) {
+            list.retain(|old| {
+                old.property
+                    || old.kind != kind
+                    || old.capture != capture
+                    || !old.callback.same_reference(callback)
+            });
+        }
+    }
+
+    fn property_handler(&self, id: usize, kind: &str) -> Option<Value> {
+        self.listeners.get(&id).and_then(|list| {
+            list.iter()
+                .find(|old| old.property && old.kind == kind)
+                .map(|old| old.callback.clone())
+        })
+    }
+
+    fn set_property_handler(&mut self, id: usize, kind: &str, callback: Option<Value>) {
+        let list = self.listeners.entry(id).or_default();
+        list.retain(|old| !(old.property && old.kind == kind));
+        if let Some(callback) = callback {
+            list.push(Listener {
+                kind: kind.to_string(),
+                callback,
+                capture: false,
+                once: false,
+                property: true,
+            });
+        }
+    }
+}
+
+impl Dom {
     fn serialize(&self, id: usize, out: &mut String) {
         match &self.nodes[id].kind {
             Kind::Document => {
@@ -303,6 +380,124 @@ impl Dom {
                     out.push('>');
                 }
             }
+        }
+    }
+}
+
+/// Dispara un evento en un nodo: baja en captura desde la raiz,
+/// llega al target y sube en burbuja si el evento burbujea. Un
+/// listener que truena no detiene a los demas, como en un navegador:
+/// los errores vuelven en la lista. Devuelve (no fue cancelado,
+/// errores).
+fn dispatch(
+    dom: &Rc<RefCell<Dom>>,
+    target: usize,
+    kind: &str,
+    bubbles: bool,
+    cancelable: bool,
+) -> (bool, Vec<String>) {
+    let state = Rc::new(RefCell::new(EventState {
+        kind: kind.to_string(),
+        target,
+        current: None,
+        bubbles,
+        cancelable,
+        default_prevented: false,
+        stop: false,
+        stop_immediate: false,
+        phase: 0,
+    }));
+    let event = host::event_value(dom, &state);
+
+    // el camino: del target hasta la raiz
+    let mut path = vec![target];
+    let mut current = dom.borrow().nodes[target].parent;
+    while let Some(id) = current {
+        path.push(id);
+        current = dom.borrow().nodes[id].parent;
+    }
+    let ancestors: Vec<usize> = path[1..].to_vec();
+
+    let mut errors = Vec::new();
+    // captura: de la raiz hacia abajo, sin el target
+    for id in ancestors.iter().rev() {
+        if state.borrow().stop {
+            break;
+        }
+        fire(dom, &state, &event, *id, 1, &mut errors);
+    }
+    if !state.borrow().stop {
+        fire(dom, &state, &event, target, 2, &mut errors);
+    }
+    if bubbles && !state.borrow().stop {
+        for id in &ancestors {
+            if state.borrow().stop {
+                break;
+            }
+            fire(dom, &state, &event, *id, 3, &mut errors);
+        }
+    }
+    let mut state = state.borrow_mut();
+    state.current = None;
+    state.phase = 0;
+    (!state.default_prevented, errors)
+}
+
+// Corre los listeners de un nodo en una fase. La lista se copia al
+// llegar: registrar o quitar listeners durante el despacho no
+// cambia los que ya tocaban en este nodo.
+fn fire(
+    dom: &Rc<RefCell<Dom>>,
+    state: &Rc<RefCell<EventState>>,
+    event: &Value,
+    id: usize,
+    phase: u8,
+    errors: &mut Vec<String>,
+) {
+    let kind = state.borrow().kind.clone();
+    let listeners: Vec<Listener> = dom
+        .borrow()
+        .listeners
+        .get(&id)
+        .map(|list| {
+            list.iter()
+                .filter(|listener| {
+                    listener.kind == kind
+                        && match phase {
+                            1 => listener.capture,
+                            // en el target corren todos, en orden de registro
+                            2 => true,
+                            _ => !listener.capture,
+                        }
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if listeners.is_empty() {
+        return;
+    }
+    {
+        let mut state = state.borrow_mut();
+        state.current = Some(id);
+        state.phase = phase;
+    }
+    let this = host::node_value(dom, id);
+    for listener in listeners {
+        if state.borrow().stop_immediate {
+            break;
+        }
+        if listener.once {
+            dom.borrow_mut()
+                .remove_listener(id, &kind, &listener.callback, listener.capture);
+        }
+        // interprete fresco por listener: el closure ya trae su
+        // entorno, y el tope de pasos aplica por listener
+        let mut interpreter = Interpreter::new();
+        if let Err(err) =
+            interpreter.call_value(listener.callback, vec![event.clone()], this.clone())
+        {
+            errors.push(err);
         }
     }
 }
@@ -344,6 +539,7 @@ impl Document {
         let mut dom = Dom {
             nodes: Vec::new(),
             root: 0,
+            listeners: HashMap::new(),
             wrappers: HashMap::new(),
             by_identity: HashMap::new(),
             window: None,
@@ -369,6 +565,14 @@ impl Document {
         dom.find_tag(dom.root, "title")
             .map(|id| dom.text_content(id))
             .unwrap_or_default()
+    }
+
+    /// Fire an event at the document itself, like `DOMContentLoaded`
+    /// once the page's scripts have run. Listener errors come back
+    /// for the shell to report, browser-console style.
+    pub fn dispatch_event(&self, kind: &str, bubbles: bool) -> Vec<String> {
+        let root = self.dom.borrow().root;
+        dispatch(&self.dom, root, kind, bubbles, false).1
     }
 
     /// The `document` object scripts see.
@@ -568,6 +772,110 @@ mod tests {
         .unwrap();
         let err = interpreter.run(&program).unwrap_err();
         assert!(err.contains("HierarchyRequestError"), "got {err}");
+    }
+
+    #[test]
+    fn click_bubbles_from_target_to_document() {
+        let document = Document::from_html(PAGE);
+        let order = run(
+            &document,
+            "let orden = []; \
+             document.addEventListener('click', function(e) { orden.push('doc:' + e.eventPhase); }); \
+             document.querySelector('.card').addEventListener('click', function(e) { \
+               orden.push('card:' + e.currentTarget.className + ':' + e.target.textContent); }); \
+             document.querySelector('.nota').addEventListener('click', function(e) { \
+               orden.push('nota:' + e.eventPhase + ':' + (this === e.target)); }); \
+             document.querySelector('.nota').click(); \
+             orden.join('|');",
+        );
+        assert_eq!(
+            order,
+            Value::Str("nota:2:true|card:card:uno|doc:3".into())
+        );
+    }
+
+    #[test]
+    fn capture_runs_down_before_the_target() {
+        let document = Document::from_html(PAGE);
+        let order = run(
+            &document,
+            "let orden = []; \
+             document.body.addEventListener('click', function() { orden.push('body-captura'); }, true); \
+             document.body.addEventListener('click', function() { orden.push('body-burbuja'); }); \
+             document.querySelector('.nota').addEventListener('click', function() { orden.push('nota'); }); \
+             document.querySelector('.nota').click(); \
+             orden.join('|');",
+        );
+        assert_eq!(
+            order,
+            Value::Str("body-captura|nota|body-burbuja".into())
+        );
+    }
+
+    #[test]
+    fn stop_propagation_and_prevent_default() {
+        let document = Document::from_html(PAGE);
+        let result = run(
+            &document,
+            "let visto = 0; \
+             document.addEventListener('ping', function() { visto = visto + 1; }); \
+             let nota = document.querySelector('.nota'); \
+             nota.addEventListener('ping', function(e) { e.stopPropagation(); e.preventDefault(); }); \
+             let libre = nota.dispatchEvent({type: 'ping', bubbles: true, cancelable: true}); \
+             visto + ':' + libre;",
+        );
+        assert_eq!(result, Value::Str("0:false".into()));
+    }
+
+    #[test]
+    fn once_remove_and_duplicates() {
+        let document = Document::from_html(PAGE);
+        let result = run(
+            &document,
+            "let veces = 0; let nota = document.querySelector('.nota'); \
+             function suma() { veces = veces + 1; } \
+             nota.addEventListener('click', suma); \
+             nota.addEventListener('click', suma); \
+             nota.click(); \
+             nota.removeEventListener('click', suma); \
+             nota.click(); \
+             nota.addEventListener('click', suma, {once: true}); \
+             nota.click(); nota.click(); \
+             veces;",
+        );
+        // duplicado no cuenta, remove quita, once corre una sola vez
+        assert_eq!(result, Value::Number(2.0));
+    }
+
+    #[test]
+    fn onclick_property_replaces_itself() {
+        let document = Document::from_html(PAGE);
+        let result = run(
+            &document,
+            "let nota = document.querySelector('.nota'); let quien = ''; \
+             nota.onclick = function() { quien = 'primero'; }; \
+             nota.onclick = function() { quien = 'segundo'; }; \
+             nota.click(); \
+             let guardado = nota.onclick; \
+             nota.onclick = null; nota.click(); \
+             quien + ':' + (guardado === null) + ':' + (nota.onclick === null);",
+        );
+        assert_eq!(result, Value::Str("segundo:false:true".into()));
+    }
+
+    #[test]
+    fn a_throwing_listener_does_not_stop_the_rest() {
+        let document = Document::from_html(PAGE);
+        run(
+            &document,
+            "document.addEventListener('DOMContentLoaded', function() { no_existe(); }); \
+             document.addEventListener('DOMContentLoaded', function() { \
+               document.getElementById('titulo').textContent = 'listo'; });",
+        );
+        let errors = document.dispatch_event("DOMContentLoaded", true);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("no_existe"), "got {}", errors[0]);
+        assert!(document.to_html().contains(">listo</h1>"));
     }
 
     #[test]
