@@ -8,7 +8,8 @@
 //! goes forward. A page's `<script>` blocks run when it loads, inline and
 //! external, in document order; script errors go to stderr, like a
 //! browser console, and never stop the page from rendering. Scripts
-//! get the live `document`: what they change is what renders.
+//! get the live `document`: what they change is what renders, and
+//! `DOMContentLoaded`/`load` fire once they have all run.
 
 mod address_bar;
 mod navigation;
@@ -38,8 +39,10 @@ const HTML: &str = r#"<html><head><title>Estela</title></head><body>
 <p>A browser built from scratch, one piece at a time.</p>
 <div class="card"><p id="estado">HTML, CSS and layout are our own code.</p></div>
 <script>let pieces = 6;
-document.getElementById('estado').textContent =
-  'HTML, CSS, layout and JavaScript are our own code. Pieces so far: ' + (pieces + 1) + '.';
+document.addEventListener('DOMContentLoaded', function() {
+  document.getElementById('estado').textContent =
+    'HTML, CSS, layout, JavaScript and events are our own code. Pieces so far: ' + (pieces + 1) + '.';
+});
 </script>
 </body></html>"#;
 
