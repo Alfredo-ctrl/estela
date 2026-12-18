@@ -4,7 +4,7 @@ A browser built from scratch in Rust. No Chromium, no Servo, no existing engine 
 
 ## Status
 
-Day 17: events — `addEventListener`/`removeEventListener` with capture, target and bubble phases up the ancestor chain, `stopPropagation`/`preventDefault`, `{once: true}`, `onclick`, `element.click()` and `dispatchEvent`. `DOMContentLoaded` and `load` fire after a page's scripts run, and what listeners change is what renders. The small DOM from day 16 (`getElementById`, `querySelector`/`querySelectorAll`, `createElement`, `textContent`, `innerHTML`, `classList`, `document.title`) is still the surface scripts touch. External stylesheets, the address bar (Ctrl+L) and back/forward history already work. See `ROADMAP.md`.
+Day 18: timers and mouse input — `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval` (also on `window`, with the HTML nesting clamp) fire from the window event loop, and clicking the page hit-tests the layout tree and dispatches `mousedown`/`mouseup`/`click` with `clientX`/`clientY` to the element under the cursor. Events from day 17 (`addEventListener` with capture/target/bubble, `stopPropagation`/`preventDefault`, `{once: true}`, `onclick`, `dispatchEvent`, `DOMContentLoaded`/`load`) and the small DOM from day 16 (`getElementById`, `querySelector`/`querySelectorAll`, `createElement`, `textContent`, `innerHTML`, `classList`, `document.title`) are the surface scripts touch. External stylesheets, the address bar (Ctrl+L, or click it) and back/forward history already work. See `ROADMAP.md`.
 
 ## Layout
 
@@ -15,7 +15,7 @@ Day 17: events — `addEventListener`/`removeEventListener` with capture, target
 - `crates/estela-net` — HTTP client: URL parsing, HTTP/1.1, TLS via rustls, redirect following. Platform independent.
 - `crates/estela-js` — JavaScript lexer, parser and tree-walking interpreter, with host objects so the DOM can live inside it. Platform independent.
 - `crates/estela-dom` — a small DOM over the parsed tree: stable node identity, selectors, mutation, serialization back to HTML. Platform independent.
-- `crates/estela-shell` — desktop shell: a winit window showing the rendered page, with an on-screen address bar (Ctrl+L to type a url, Enter to load it, Escape to cancel, Alt+Left/Right for back/forward). `estela <url>` fetches and renders a page, `estela --screenshot out.ppm [url]` renders to a file instead.
+- `crates/estela-shell` — desktop shell: a winit window showing the rendered page, with an on-screen address bar (Ctrl+L to type a url, Enter to load it, Escape to cancel, Alt+Left/Right for back/forward). `estela <url>` fetches and renders a page, `estela --screenshot out.ppm [url]` renders to a file instead, waiting a bounded moment for timers so the page settles.
 - The core (HTML, CSS, layout) stays platform independent from day one; shells (desktop first, Android later) live apart.
 
 ## Build
