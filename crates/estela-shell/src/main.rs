@@ -9,7 +9,10 @@
 //! external, in document order; script errors go to stderr, like a
 //! browser console, and never stop the page from rendering. Scripts
 //! get the live `document`: what they change is what renders, and
-//! `DOMContentLoaded`/`load` fire once they have all run.
+//! `DOMContentLoaded`/`load` fire once they have all run. Timers
+//! (`setTimeout`/`setInterval`) fire from the window event loop as
+//! they come due; a screenshot waits a bounded moment for them so
+//! the page can settle.
 
 mod address_bar;
 mod navigation;
@@ -24,7 +27,7 @@ use estela_dom::Document;
 use estela_net::{fetch, Url};
 use estela_paint::{render, Canvas, Color};
 use navigation::History;
-use scripts::{collect_scripts, run_scripts};
+use scripts::{collect_scripts, run_scripts, PageScripts};
 use softbuffer::{Context, Surface};
 use styles::collect_styles;
 use winit::application::ApplicationHandler;
@@ -91,7 +94,7 @@ fn paint_bar(canvas: &mut Canvas, bar: &AddressBar) {
 // Fetch a page. Its `<style>` blocks and linked stylesheets come along
 // as the page CSS, in document order. A stylesheet that fails to load
 // is skipped — the page still renders without it.
-fn fetch_page(url: &str) -> Result<(String, String, String), estela_net::Error> {
+fn fetch_page(url: &str) -> Result<(Document, String, PageScripts), estela_net::Error> {
     let html = fetch(url)?.text().to_string();
     let base = Url::parse(url).ok();
     let css = collect_styles(&html, base.as_ref(), &mut |sheet_url| {
@@ -113,14 +116,14 @@ fn fetch_page(url: &str) -> Result<(String, String, String), estela_net::Error> 
     // lo que se renderiza; los estilos se juntaron antes, asi que un
     // <style> que meta un script todavia no aplica
     let document = Document::from_html(&html);
-    run_page_scripts(&html, base.as_ref(), &document);
-    Ok((document.to_html(), css, document.title()))
+    let scripts = run_page_scripts(&html, base.as_ref(), &document);
+    Ok((document, css, scripts))
 }
 
 // Run the page's scripts once it has loaded: inline blocks and external
 // files in document order, one shared global scope. A script that fails
 // to load is skipped; one that throws is reported and the rest still run.
-fn run_page_scripts(html: &str, base: Option<&Url>, document: &Document) {
+fn run_page_scripts(html: &str, base: Option<&Url>, document: &Document) -> PageScripts {
     let sources = collect_scripts(html, base, &mut |script_url| {
         match fetch(script_url) {
             Ok(response) if (200..300).contains(&response.status) => {
@@ -136,11 +139,13 @@ fn run_page_scripts(html: &str, base: Option<&Url>, document: &Document) {
             }
         }
     });
-    for result in run_scripts(&sources, document) {
+    let page = run_scripts(&sources, document);
+    for result in &page.results {
         if let Err(err) = result {
             eprintln!("script error: {err}");
         }
     }
+    page
 }
 
 fn main() {
@@ -173,6 +178,7 @@ fn main() {
     }
 
     if let Some(path) = screenshot {
+        app.settle_for_screenshot();
         match app.canvas.write_ppm(&path) {
             Ok(()) => println!("wrote {path}"),
             Err(err) => {
@@ -192,9 +198,11 @@ struct App {
     window: Option<Arc<Window>>,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     canvas: Canvas,
-    html: String,
+    // la pagina viva: los listeners y timers de sus scripts siguen
+    // existiendo despues de cargar, no solo el HTML ya renderizado
+    document: Document,
+    scripts: PageScripts,
     css: String,
-    page_title: String,
     width: u32,
     height: u32,
     history: History,
@@ -205,13 +213,15 @@ struct App {
 
 impl App {
     fn new() -> Self {
+        let document = Document::from_html(HTML);
+        let scripts = run_page_scripts(HTML, None, &document);
         let mut app = App {
             window: None,
             surface: None,
             canvas: Canvas::new(WIDTH, HEIGHT),
-            html: HTML.to_string(),
+            document,
+            scripts,
             css: CSS.to_string(),
-            page_title: String::new(),
             width: WIDTH,
             height: HEIGHT,
             history: History::new(),
@@ -219,25 +229,22 @@ impl App {
             alt: false,
             control: false,
         };
-        let document = Document::from_html(&app.html);
-        run_page_scripts(&app.html, None, &document);
-        app.html = document.to_html();
-        app.page_title = document.title();
         app.render_current();
         app
     }
 
-    fn title(&self) -> &str {
-        if !self.page_title.is_empty() {
-            &self.page_title
+    fn title(&self) -> String {
+        let title = self.document.title();
+        if !title.is_empty() {
+            title
         } else {
-            self.history.current().unwrap_or("Estela")
+            self.history.current().unwrap_or("Estela").to_string()
         }
     }
 
     fn set_title(&self) {
         if let Some(window) = self.window.as_ref() {
-            window.set_title(self.title());
+            window.set_title(&self.title());
         }
     }
 
@@ -246,7 +253,8 @@ impl App {
         let page_height = self.height.saturating_sub(BAR_HEIGHT);
         let mut canvas = Canvas::filled(self.width, self.height, Color::WHITE);
         if page_height > 0 {
-            let page = render(&self.html, &self.css, self.width, page_height);
+            let html = self.document.to_html();
+            let page = render(&html, &self.css, self.width, page_height);
             canvas.blit(&page, 0, BAR_HEIGHT as i32);
         }
         paint_bar(&mut canvas, &self.bar);
@@ -256,14 +264,27 @@ impl App {
         }
     }
 
+    /// Let pending timers run a bounded moment so a screenshot shows
+    /// the settled page. An interval cannot keep this waiting: the
+    /// budget and the callback cap both stop it.
+    fn settle_for_screenshot(&mut self) {
+        for err in self
+            .scripts
+            .drain(std::time::Duration::from_secs(2), 1_000)
+        {
+            eprintln!("script error: {err}");
+        }
+        self.render_current();
+    }
+
     /// Fetch the page and show it. Returns false when the fetch failed —
     /// the page on screen stays as it was.
     fn load(&mut self, url: &str) -> bool {
         match fetch_page(url) {
-            Ok((html, css, title)) => {
+            Ok((document, css, scripts)) => {
+                self.document = document;
+                self.scripts = scripts;
                 self.css = css;
-                self.html = html;
-                self.page_title = title;
                 self.render_current();
                 true
             }
@@ -447,4 +468,6 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+
 }
+
