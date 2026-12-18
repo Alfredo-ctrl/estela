@@ -767,6 +767,8 @@ impl HostObject for EventHost {
             "cancelable" => Some(Value::Bool(self.state.borrow().cancelable)),
             "defaultPrevented" => Some(Value::Bool(self.state.borrow().default_prevented)),
             "eventPhase" => Some(Value::Number(self.state.borrow().phase as f64)),
+            "clientX" => Some(Value::Number(self.state.borrow().client_x)),
+            "clientY" => Some(Value::Number(self.state.borrow().client_y)),
             "target" => {
                 let target = self.state.borrow().target;
                 Some(node_value(&self.dom, target))

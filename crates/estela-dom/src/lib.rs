@@ -58,6 +58,9 @@ struct EventState {
     stop_immediate: bool,
     // 1 captura, 2 en el target, 3 burbuja, como en el DOM
     phase: u8,
+    // donde cayo el mouse, para eventos de mouse; 0 en los demas
+    client_x: f64,
+    client_y: f64,
 }
 
 struct Dom {
@@ -396,6 +399,18 @@ fn dispatch(
     bubbles: bool,
     cancelable: bool,
 ) -> (bool, Vec<String>) {
+    dispatch_at(dom, target, kind, bubbles, cancelable, 0.0, 0.0)
+}
+
+fn dispatch_at(
+    dom: &Rc<RefCell<Dom>>,
+    target: usize,
+    kind: &str,
+    bubbles: bool,
+    cancelable: bool,
+    client_x: f64,
+    client_y: f64,
+) -> (bool, Vec<String>) {
     let state = Rc::new(RefCell::new(EventState {
         kind: kind.to_string(),
         target,
@@ -406,6 +421,8 @@ fn dispatch(
         stop: false,
         stop_immediate: false,
         phase: 0,
+        client_x,
+        client_y,
     }));
     let event = host::event_value(dom, &state);
 
@@ -573,6 +590,31 @@ impl Document {
     pub fn dispatch_event(&self, kind: &str, bubbles: bool) -> Vec<String> {
         let root = self.dom.borrow().root;
         dispatch(&self.dom, root, kind, bubbles, false).1
+    }
+
+    /// Fire a mouse event (`mousedown`, `mouseup`, `click`) at the
+    /// element that sits at `element_index` in document order — the
+    /// index layout hit testing hands back. It bubbles and can be
+    /// canceled, like a real click. An index that matches nothing
+    /// fires nothing. Listener errors come back for the shell.
+    pub fn dispatch_mouse(
+        &self,
+        kind: &str,
+        element_index: usize,
+        client_x: f64,
+        client_y: f64,
+    ) -> Vec<String> {
+        let target = {
+            let dom = self.dom.borrow();
+            dom.descendants(dom.root)
+                .into_iter()
+                .filter(|id| dom.tag(*id).is_some())
+                .nth(element_index)
+        };
+        match target {
+            Some(id) => dispatch_at(&self.dom, id, kind, true, true, client_x, client_y).1,
+            None => Vec::new(),
+        }
     }
 
     /// The `document` object scripts see.
@@ -876,6 +918,41 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("no_existe"), "got {}", errors[0]);
         assert!(document.to_html().contains(">listo</h1>"));
+    }
+
+    #[test]
+    fn mouse_events_land_on_the_element_by_document_order() {
+        // PAGE en orden: html 0, head 1, title 2, body 3, h1 4,
+        // div.card 5, p.nota 6, p.nota 7, ul 8
+        let document = Document::from_html(PAGE);
+        run(
+            &document,
+            "document.querySelector('.nota').addEventListener('click', function(e) { \
+               document.getElementById('titulo').textContent = \
+                 'click ' + e.clientX + ',' + e.clientY + ' en ' + e.target.textContent; }); \
+             document.querySelector('.card').addEventListener('click', function() { \
+               document.title = 'burbujeo'; });",
+        );
+        let errors = document.dispatch_mouse("click", 6, 12.0, 34.0);
+        assert!(errors.is_empty(), "got {errors:?}");
+        assert!(document.to_html().contains(">click 12,34 en uno</h1>"));
+        assert_eq!(document.title(), "burbujeo");
+    }
+
+    #[test]
+    fn mousedown_is_its_own_event_and_a_miss_fires_nothing() {
+        let document = Document::from_html(PAGE);
+        run(
+            &document,
+            "let veces = 0; \
+             document.body.addEventListener('mousedown', function() { \
+               veces = veces + 1; document.title = '' + veces; }); \
+             document.body.addEventListener('click', function() { \
+               veces = veces + 10; document.title = '' + veces; });",
+        );
+        assert!(document.dispatch_mouse("mousedown", 4, 1.0, 1.0).is_empty());
+        assert!(document.dispatch_mouse("click", 999, 1.0, 1.0).is_empty());
+        assert_eq!(document.title(), "1");
     }
 
     #[test]
