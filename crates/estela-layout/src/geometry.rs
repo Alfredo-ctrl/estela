@@ -32,6 +32,12 @@ impl Rect {
         }
     }
 
+    /// True when the point is inside, edges included on the
+    /// top/left and excluded on the bottom/right like pixel bounds.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
     /// The smallest rectangle containing both.
     pub fn union(&self, other: Rect) -> Rect {
         let x = self.x.min(other.x);
@@ -131,6 +137,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(d.padding_box(), Rect::new(-1.0, -3.0, 53.0, 27.0));
+    }
+
+    #[test]
+    fn contains_checks_the_bounds() {
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        assert!(rect.contains(10.0, 20.0));
+        assert!(rect.contains(109.0, 69.0));
+        assert!(!rect.contains(110.0, 20.0));
+        assert!(!rect.contains(10.0, 70.0));
+        assert!(!rect.contains(9.0, 20.0));
     }
 
     #[test]

@@ -9,6 +9,6 @@ pub mod layout_box;
 pub mod style;
 
 pub use geometry::{Dimensions, EdgeSizes, Rect};
-pub use layout::layout;
+pub use layout::{hit_test, layout};
 pub use layout_box::{BoxType, LayoutBox};
 pub use style::{style_tree, StyledNode};

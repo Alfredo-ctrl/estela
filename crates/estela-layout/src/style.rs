@@ -23,21 +23,31 @@ pub struct StyledNode<'a> {
     pub node: &'a Node,
     pub style: HashMap<String, Value>,
     pub children: Vec<StyledNode<'a>>,
+    /// Position among the document's elements in document order
+    /// (elements only, head stuff included), so a layout box can be
+    /// traced back to the same element in the live DOM. `None` for
+    /// text, comments and the document itself.
+    pub element_index: Option<usize>,
 }
 
 /// Style a whole document: every element gets its cascade result,
 /// every text node inherits its parent's font size.
 pub fn style_tree<'a>(node: &'a Node, sheet: &Stylesheet) -> StyledNode<'a> {
-    style_tree_with_font_size(node, sheet, 16.0)
+    style_tree_with_font_size(node, sheet, 16.0, &mut 0)
 }
 
 fn style_tree_with_font_size<'a>(
     node: &'a Node,
     sheet: &Stylesheet,
     parent_font_size: f32,
+    next_element: &mut usize,
 ) -> StyledNode<'a> {
     match node {
         Node::Element(el) => {
+            // el indice se toma antes de bajar a los hijos: orden
+            // del documento, igual que en el DOM vivo
+            let element_index = *next_element;
+            *next_element += 1;
             let mut style = computed_style(el, sheet);
             let font_size = style
                 .get("font-size")
@@ -47,29 +57,34 @@ fn style_tree_with_font_size<'a>(
             let children = el
                 .children
                 .iter()
-                .map(|child| style_tree_with_font_size(child, sheet, font_size))
+                .map(|child| style_tree_with_font_size(child, sheet, font_size, next_element))
                 .collect();
             StyledNode {
                 node,
                 style,
                 children,
+                element_index: Some(element_index),
             }
         }
         Node::Document(children) => {
             let children = children
                 .iter()
-                .map(|child| style_tree_with_font_size(child, sheet, parent_font_size))
+                .map(|child| {
+                    style_tree_with_font_size(child, sheet, parent_font_size, next_element)
+                })
                 .collect();
             StyledNode {
                 node,
                 style: HashMap::new(),
                 children,
+                element_index: None,
             }
         }
         _ => StyledNode {
             node,
             style: font_size_style(parent_font_size),
             children: vec![],
+            element_index: None,
         },
     }
 }
@@ -230,6 +245,27 @@ mod tests {
         let tree = style_tree(&node, &sheet);
         assert_eq!(tree.font_size(), 16.0);
         assert_eq!(tree.children[0].font_size(), 16.0);
+    }
+
+    #[test]
+    fn elements_are_numbered_in_document_order() {
+        // html, head, title, body, div, p: el head cuenta aunque no
+        // se pinte, para calzar con el DOM vivo
+        let doc = estela_html::parse(
+            "<html><head><title>t</title></head><body><div><p>hi</p></div></body></html>",
+        );
+        let sheet = parse_stylesheet("");
+        let tree = style_tree(&doc, &sheet);
+        let html = &tree.children[0];
+        assert_eq!(html.element_index, Some(0));
+        assert_eq!(html.children[0].element_index, Some(1)); // head
+        assert_eq!(html.children[0].children[0].element_index, Some(2)); // title
+        let body = &html.children[1];
+        assert_eq!(body.element_index, Some(3));
+        assert_eq!(body.children[0].element_index, Some(4)); // div
+        let p = &body.children[0].children[0];
+        assert_eq!(p.element_index, Some(5));
+        assert_eq!(p.children[0].element_index, None); // el texto
     }
 
     #[test]

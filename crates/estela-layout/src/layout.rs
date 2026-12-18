@@ -25,6 +25,24 @@ pub fn layout(node: &Node, sheet: &Stylesheet, viewport_width: f32) -> LayoutBox
     root
 }
 
+/// The element under a point, by document order: the deepest box
+/// that contains it wins, and text or anonymous boxes hand the hit
+/// up to the element around them. `None` when the point misses the
+/// page content entirely.
+pub fn hit_test(root: &LayoutBox, x: f32, y: f32) -> Option<usize> {
+    // los hijos se pintan despues del padre y los ultimos encima de
+    // los primeros, asi que se busca al reves
+    for child in root.children.iter().rev() {
+        if let Some(hit) = hit_test(child, x, y) {
+            return Some(hit);
+        }
+    }
+    if root.dimensions.border_box().contains(x, y) {
+        return root.element_index;
+    }
+    None
+}
+
 impl LayoutBox {
     /// Lay this box out inside `containing`. The containing block's height
     /// is the running cursor: each child stacks below what is already there.
@@ -359,6 +377,35 @@ mod tests {
         let body = &html.children[0];
         assert!(body.children.is_empty());
         assert!(approx(body.dimensions.content.height, 0.0));
+    }
+
+    #[test]
+    fn hit_test_finds_the_deepest_element() {
+        // html 0, head 1, body 2, div 3, p 4
+        let page = layout_page("<div><p>hi</p></div>", "div { padding: 10px; }", 200.0);
+        assert_eq!(hit_test(&page, 15.0, 15.0), Some(4)); // el p
+        assert_eq!(hit_test(&page, 5.0, 5.0), Some(3)); // el padding del div
+        assert_eq!(hit_test(&page, 15.0, 500.0), None); // abajo de la pagina
+    }
+
+    #[test]
+    fn hit_test_on_text_lands_on_its_element() {
+        // html 0, head 1, body 2, p 3, span 4
+        let page = layout_page("<p>hola <span>mundo</span></p>", "", 200.0);
+        // "hola" ocupa 32px + 8 de espacio: el span empieza en 40
+        assert_eq!(hit_test(&page, 45.0, 5.0), Some(4));
+        assert_eq!(hit_test(&page, 5.0, 5.0), Some(3));
+    }
+
+    #[test]
+    fn hit_test_skips_display_none_but_keeps_counting() {
+        // html 0, head 1, body 2, p 3 (display:none), div 4
+        let page = layout_page(
+            "<p>oculto</p><div>visible</div>",
+            "p { display: none; }",
+            200.0,
+        );
+        assert_eq!(hit_test(&page, 5.0, 5.0), Some(4));
     }
 
     #[test]

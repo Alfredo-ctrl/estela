@@ -31,6 +31,10 @@ pub struct LayoutBox {
     pub children: Vec<LayoutBox>,
     /// The declarations that won for this node (font size lives here).
     pub style: HashMap<String, Value>,
+    /// Which element this box came from, by document order — the
+    /// thread mouse hit testing follows back to the live DOM.
+    /// Anonymous and text boxes have none.
+    pub element_index: Option<usize>,
 }
 
 impl LayoutBox {
@@ -40,6 +44,7 @@ impl LayoutBox {
             dimensions: Dimensions::default(),
             children: vec![],
             style: HashMap::new(),
+            element_index: None,
         }
     }
 
@@ -68,12 +73,14 @@ impl LayoutBox {
                 Display::Block => {
                     let mut box_ = LayoutBox::new(BoxType::Block);
                     box_.style = styled.style.clone();
+                    box_.element_index = styled.element_index;
                     LayoutBox::add_block_children(&mut box_, styled);
                     Some(box_)
                 }
                 Display::Inline => {
                     let mut box_ = LayoutBox::new(BoxType::Inline);
                     box_.style = styled.style.clone();
+                    box_.element_index = styled.element_index;
                     for child in &styled.children {
                         if let Some(child_box) = LayoutBox::build(child) {
                             box_.children.push(child_box);
